@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">TrackLab</string>
+    <string name="import_video">Import Clip</string>
+    <string name="load_calibration_clip">Generate Calibration Clip</string>
+    <string name="tab_tracker">Tracker</string>
+    <string name="tab_layers">Layers</string>
+    <string name="tab_smooth">Smooth</string>
+    <string name="tab_export">Export</string>
+    <string name="settings_title">Tracker Engine Settings</string>
+    <string name="track_forward">Track Forward</string>
+    <string name="track_backward">Track Backward</string>
+    <string name="track_bidirectional">Track Both Ways</string>
+    <string name="track_stop">Stop Tracking</string>
+    <string name="low_confidence_paused">Low confidence detected. Drag target to correct and resume.</string>
+    <string name="export_video">Export Rendered Video</string>
+    <string name="export_json">Export JSON</string>
+    <string name="export_csv">Export CSV</string>
+</resources>

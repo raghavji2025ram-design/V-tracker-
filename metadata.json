@@ -1,0 +1,6 @@
+{
+  "name": "TrackLab",
+  "description": "Precision on-device mobile video object tracker inspired by DaVinci Resolve, featuring Lucas-Kanade optical flow, sub-pixel NCC refinement, planar tracking, stabilization, layer compositing, and video/data export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

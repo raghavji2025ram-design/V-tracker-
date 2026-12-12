@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="editor_bg">#FF141416</color>
+    <color name="editor_surface">#FF1C1C1F</color>
+    <color name="editor_amber">#FFF59E0B</color>
+</resources>
