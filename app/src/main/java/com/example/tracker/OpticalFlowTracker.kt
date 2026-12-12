@@ -48,6 +48,16 @@ class OpticalFlowTracker {
         val outOfFrame: Boolean
     )
 
+    // Reusable scratch buffers to eliminate per-frame GC allocations during tracking
+    private var pyrPixelsScratch = IntArray(0)
+    private var templatePixelsScratch = IntArray(0)
+    private var lkIxScratch = FloatArray(0)
+    private var lkIyScratch = FloatArray(0)
+    private var lkPrevValsScratch = FloatArray(0)
+    private var nccPixelsScratch = IntArray(0)
+    private var nccRoiLumaScratch = FloatArray(0)
+    private var nccGridScratch = FloatArray(0)
+
     /**
      * Converts a full-res Bitmap into a downscaled grayscale Gaussian pyramid.
      * Memory-safe for 4K video because only the downscaled pyramid is retained in float buffers.
@@ -65,14 +75,18 @@ class OpticalFlowTracker {
             Bitmap.createScaledBitmap(bitmap, dstW, dstH, true)
         }
 
-        val pixels = IntArray(dstW * dstH)
+        val count = dstW * dstH
+        if (pyrPixelsScratch.size < count) {
+            pyrPixelsScratch = IntArray(count)
+        }
+        val pixels = pyrPixelsScratch
         scaled.getPixels(pixels, 0, dstW, 0, 0, dstW, dstH)
         if (scaled !== bitmap) {
             scaled.recycle()
         }
 
-        val luma = FloatArray(dstW * dstH)
-        for (i in pixels.indices) {
+        val luma = FloatArray(count)
+        for (i in 0 until count) {
             val p = pixels[i]
             val r = (p ushr 16) and 0xFF
             val g = (p ushr 8) and 0xFF
@@ -133,7 +147,7 @@ class OpticalFlowTracker {
         centerXNorm: Float,
         centerYNorm: Float,
         patternRadiusNorm: Float,
-        maxPatchDim: Int = 37
+        maxPatchDim: Int = 29
     ): PatternTemplate? {
         val w = bitmap.width
         val h = bitmap.height
@@ -157,7 +171,11 @@ class OpticalFlowTracker {
         val roiW = (right - left + 1).coerceAtLeast(1)
         val roiH = (bottom - top + 1).coerceAtLeast(1)
 
-        val pixels = IntArray(roiW * roiH)
+        val roiCount = roiW * roiH
+        if (templatePixelsScratch.size < roiCount) {
+            templatePixelsScratch = IntArray(roiCount)
+        }
+        val pixels = templatePixelsScratch
         bitmap.getPixels(pixels, 0, roiW, left, top, roiW, roiH)
 
         val patch = FloatArray(patchSize * patchSize)
@@ -445,9 +463,13 @@ class OpticalFlowTracker {
         var gyy = 0.0
 
         val patchSize = (winRadius * 2 + 1)
-        val ixArr = FloatArray(patchSize * patchSize)
-        val iyArr = FloatArray(patchSize * patchSize)
-        val prevVals = FloatArray(patchSize * patchSize)
+        val patchCount = patchSize * patchSize
+        if (lkIxScratch.size < patchCount) lkIxScratch = FloatArray(patchCount)
+        if (lkIyScratch.size < patchCount) lkIyScratch = FloatArray(patchCount)
+        if (lkPrevValsScratch.size < patchCount) lkPrevValsScratch = FloatArray(patchCount)
+        val ixArr = lkIxScratch
+        val iyArr = lkIyScratch
+        val prevVals = lkPrevValsScratch
 
         var idx = 0
         for (wy in -winRadius..winRadius) {
@@ -540,7 +562,7 @@ class OpticalFlowTracker {
         val step = max(1, rawHalf / patchHalf)
 
         val searchHalfPx = (searchRadiusNorm * minDim).roundToInt().coerceAtLeast(rawHalf + 8)
-        val searchSteps = ((searchHalfPx - rawHalf) / step).coerceIn(4, 20)
+        val searchSteps = ((searchHalfPx - rawHalf) / step).coerceIn(4, 14)
 
         val predCx = (predXNorm * w).roundToInt()
         val predCy = (predYNorm * h).roundToInt()
@@ -553,12 +575,15 @@ class OpticalFlowTracker {
         val roiW = (right - left + 1).coerceAtLeast(1)
         val roiH = (bottom - top + 1).coerceAtLeast(1)
 
-        val pixels = IntArray(roiW * roiH)
+        val roiCount = roiW * roiH
+        if (nccPixelsScratch.size < roiCount) nccPixelsScratch = IntArray(roiCount)
+        if (nccRoiLumaScratch.size < roiCount) nccRoiLumaScratch = FloatArray(roiCount)
+        val pixels = nccPixelsScratch
+        val roiLuma = nccRoiLumaScratch
         bitmap.getPixels(pixels, 0, roiW, left, top, roiW, roiH)
 
         // Convert search ROI to float luma once
-        val roiLuma = FloatArray(roiW * roiH)
-        for (i in pixels.indices) {
+        for (i in 0 until roiCount) {
             val p = pixels[i]
             roiLuma[i] = 0.299f * ((p ushr 16) and 0xFF) +
                 0.587f * ((p ushr 8) and 0xFF) +
@@ -570,7 +595,11 @@ class OpticalFlowTracker {
         }
 
         val gridSize = searchSteps * 2 + 1
-        val nccGrid = FloatArray(gridSize * gridSize) { -1f }
+        val gridCount = gridSize * gridSize
+        if (nccGridScratch.size < gridCount) nccGridScratch = FloatArray(gridCount)
+        val nccGrid = nccGridScratch
+        for (i in 0 until gridCount) nccGrid[i] = -2f
+
         var bestScore = -2f
         var bestGx = searchSteps
         var bestGy = searchSteps
@@ -579,52 +608,85 @@ class OpticalFlowTracker {
         val tMean = template.mean
         val tNorm = template.norm
         val tSize = template.width
+        val n = tSize * tSize
 
-        for (syIdx in 0 until gridSize) {
-            val dySteps = syIdx - searchSteps
-            val candCy = predCy + dySteps * step
-            for (sxIdx in 0 until gridSize) {
-                val dxSteps = sxIdx - searchSteps
-                val candCx = predCx + dxSteps * step
+        fun evalCell(sxIdx: Int, syIdx: Int): Float {
+            val cellIdx = syIdx * gridSize + sxIdx
+            val cached = nccGrid[cellIdx]
+            if (cached > -1.5f) return cached
 
-                // Evaluate NCC at (candCx, candCy)
-                var sum = 0.0
-                val n = tSize * tSize
-                for (py in 0 until tSize) {
-                    val ry = (candCy + (py - patchHalf) * step - top).coerceIn(0, roiH - 1)
-                    val rowOff = ry * roiW
-                    for (px in 0 until tSize) {
-                        val rx = (candCx + (px - patchHalf) * step - left).coerceIn(0, roiW - 1)
-                        sum += roiLuma[rowOff + rx]
-                    }
-                }
-                val candMean = (sum / n).toFloat()
+            val candCx = predCx + (sxIdx - searchSteps) * step
+            val candCy = predCy + (syIdx - searchSteps) * step
 
-                var cross = 0.0
-                var candSq = 0.0
-                var ti = 0
-                for (py in 0 until tSize) {
-                    val ry = (candCy + (py - patchHalf) * step - top).coerceIn(0, roiH - 1)
-                    val rowOff = ry * roiW
-                    for (px in 0 until tSize) {
-                        val rx = (candCx + (px - patchHalf) * step - left).coerceIn(0, roiW - 1)
-                        val diff = roiLuma[rowOff + rx] - candMean
-                        cross += diff * (tData[ti] - tMean)
-                        candSq += diff * diff
-                        ti++
-                    }
-                }
-
-                val denom = sqrt(candSq) * tNorm
-                val ncc = if (denom > 1e-4) (cross / denom).toFloat() else 0f
-                nccGrid[syIdx * gridSize + sxIdx] = ncc
-
-                if (ncc > bestScore) {
-                    bestScore = ncc
-                    bestGx = sxIdx
-                    bestGy = syIdx
+            var sum = 0.0
+            for (py in 0 until tSize) {
+                val ry = (candCy + (py - patchHalf) * step - top).coerceIn(0, roiH - 1)
+                val rowOff = ry * roiW
+                for (px in 0 until tSize) {
+                    val rx = (candCx + (px - patchHalf) * step - left).coerceIn(0, roiW - 1)
+                    sum += roiLuma[rowOff + rx]
                 }
             }
+            val candMean = (sum / n).toFloat()
+
+            var cross = 0.0
+            var candSq = 0.0
+            var ti = 0
+            for (py in 0 until tSize) {
+                val ry = (candCy + (py - patchHalf) * step - top).coerceIn(0, roiH - 1)
+                val rowOff = ry * roiW
+                for (px in 0 until tSize) {
+                    val rx = (candCx + (px - patchHalf) * step - left).coerceIn(0, roiW - 1)
+                    val diff = roiLuma[rowOff + rx] - candMean
+                    cross += diff * (tData[ti] - tMean)
+                    candSq += diff * diff
+                    ti++
+                }
+            }
+
+            val denom = sqrt(candSq) * tNorm
+            val ncc = if (denom > 1e-4) (cross / denom).toFloat() else 0f
+            nccGrid[cellIdx] = ncc
+            return ncc
+        }
+
+        // Stage 1: Coarse scan (stride 2 when search window is large)
+        val coarseStride = if (searchSteps >= 5) 2 else 1
+        var sy = 0
+        while (sy < gridSize) {
+            var sx = 0
+            while (sx < gridSize) {
+                val ncc = evalCell(sx, sy)
+                if (ncc > bestScore) {
+                    bestScore = ncc
+                    bestGx = sx
+                    bestGy = sy
+                }
+                sx += coarseStride
+            }
+            sy += coarseStride
+        }
+
+        // Stage 2: Fine 5x5 local neighborhood scan around coarse peak + 4-neighbor fill for sub-pixel peak
+        if (coarseStride > 1) {
+            val yStart = (bestGy - 2).coerceAtLeast(0)
+            val yEnd = (bestGy + 2).coerceAtMost(gridSize - 1)
+            val xStart = (bestGx - 2).coerceAtLeast(0)
+            val xEnd = (bestGx + 2).coerceAtMost(gridSize - 1)
+            for (fy in yStart..yEnd) {
+                for (fx in xStart..xEnd) {
+                    val ncc = evalCell(fx, fy)
+                    if (ncc > bestScore) {
+                        bestScore = ncc
+                        bestGx = fx
+                        bestGy = fy
+                    }
+                }
+            }
+            if (bestGx > 0) evalCell(bestGx - 1, bestGy)
+            if (bestGx < gridSize - 1) evalCell(bestGx + 1, bestGy)
+            if (bestGy > 0) evalCell(bestGx, bestGy - 1)
+            if (bestGy < gridSize - 1) evalCell(bestGx, bestGy + 1)
         }
 
         // 2D Parabolic sub-pixel peak interpolation

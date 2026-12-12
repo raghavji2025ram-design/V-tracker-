@@ -1,9 +1,15 @@
 package com.example
 
 import androidx.compose.ui.graphics.Color as ComposeColor
+import com.example.export.DataExporter
+import com.example.export.LayerRenderer
+import com.example.models.EngineSettings
+import com.example.models.FramingAspect
+import com.example.models.FramingSettings
 import com.example.models.KeyframeData
 import com.example.models.SmoothingMethod
 import com.example.models.TrackerInstance
+import com.example.models.TrackingMode
 import com.example.tracker.OpticalFlowTracker
 import com.example.tracker.PathProcessor
 import org.junit.Assert.assertEquals
@@ -20,7 +26,6 @@ class OpticalFlowTrackerTest {
             for (x in 0 until width) {
                 val dx = x - cx
                 val dy = y - cy
-                // Multi-frequency textured corner/ring pattern for rich spatial gradients
                 val ring = exp(-(dx * dx + dy * dy) / (2f * 14f * 14f)) * 180f
                 val corner = if (dx > 0f && dy > 0f) 45f else if (dx < 0f && dy < 0f) 45f else 0f
                 luma[y * width + x] = (28f + ring + corner).coerceIn(0f, 255f)
@@ -37,7 +42,7 @@ class OpticalFlowTrackerTest {
 
         val startX = 110f
         val startY = 85f
-        val endX = 128.4f // +18.4px horizontal, +9.2px vertical sub-pixel motion
+        val endX = 128.4f
         val endY = 94.2f
 
         val luma0 = renderGaussianTargetLuma(w, h, startX, startY)
@@ -130,5 +135,64 @@ class OpticalFlowTrackerTest {
         assertTrue(updated[10]!!.isManualKeyframe)
         assertEquals(0.5f, updated[0]!!.x, 1e-4f)
         assertEquals(0.6f, updated[5]!!.x, 0.02f)
+    }
+
+    @Test
+    fun `auto framing follows subject inside 9_16 viewport with invertible transforms`() {
+        val tracker = TrackerInstance(
+            name = "TRK-1",
+            color = ComposeColor(0xFFF59E0B),
+            mode = TrackingMode.AUTO_FRAME,
+            anchorFrame = 0,
+            keyframes = mapOf(
+                0 to KeyframeData(frameIndex = 0, x = 0.72f, y = 0.45f, smoothX = 0.72f, smoothY = 0.45f)
+            )
+        )
+        val framing = FramingSettings(
+            aspect = FramingAspect.VERTICAL_9_16,
+            zoom = 1.2f,
+            autoFrameFollow = true,
+            autoFrameDamping = 0f,
+            autoFrameHeadroomY = 0f
+        )
+        val vp = LayerRenderer.computeCameraViewport(
+            srcWidth = 1920,
+            srcHeight = 1080,
+            outWidth = 720,
+            outHeight = 1280,
+            frameIndex = 0,
+            trackers = listOf(tracker),
+            framing = framing,
+            applyStabilization = true
+        )
+
+        assertTrue("Expected camera to follow subject rightward", vp.camCenterX > 0.65f)
+        assertTrue("Expected camera crop clamped within bounds", vp.camCenterX + vp.cropWNorm * 0.5f <= 1.0001f)
+
+        val (cx, cy) = vp.sourceNormToCanvas(0.72f, 0.45f)
+        val (rx, ry) = vp.canvasToSourceNorm(cx, cy)
+        assertEquals(0.72f, rx, 1e-3f)
+        assertEquals(0.45f, ry, 1e-3f)
+    }
+
+    @Test
+    fun `shareable config text summarizes framing and trackers cleanly`() {
+        val tracker = TrackerInstance(
+            name = "TRK-1",
+            color = ComposeColor(0xFFF59E0B),
+            mode = TrackingMode.AUTO_FRAME
+        )
+        val summary = DataExporter.buildShareableConfigText(
+            metadata = null,
+            trackers = listOf(tracker),
+            layers = emptyList(),
+            framing = FramingSettings(aspect = FramingAspect.VERTICAL_9_16, autoFrameFollow = true),
+            settings = EngineSettings(),
+            inFrame = 0,
+            outFrame = 100
+        )
+        assertTrue(summary.contains("Reels 9:16"))
+        assertTrue(summary.contains("Auto-Follow: ON"))
+        assertTrue(summary.contains("TRK-1"))
     }
 }

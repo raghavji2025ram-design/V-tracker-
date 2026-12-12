@@ -10,7 +10,14 @@ enum class TrackingMode(val label: String, val shortLabel: String) {
     POSITION("Position", "POS"),
     POS_SCALE_ROT("Pos + Scale + Rot", "P+S+R"),
     STABILIZE("Stabilize", "STAB"),
+    AUTO_FRAME("Auto-Frame", "FRAME"),
     PLANAR("Planar 4-Corner", "PLANAR")
+}
+
+enum class FramingAspect(val label: String, val shortLabel: String, val ratio: Float?) {
+    ORIGINAL("Original", "ORIG", null),
+    VERTICAL_9_16("Reels 9:16", "9:16", 9f / 16f),
+    SQUARE_1_1("Square 1:1", "1:1", 1f)
 }
 
 enum class TrackDirection {
@@ -35,7 +42,7 @@ enum class LayerType(val label: String) {
 enum class InspectorTab(val label: String) {
     TRACKER("Tracker"),
     LAYERS("Layers"),
-    SMOOTH("Smooth"),
+    SMOOTH("Frame"),
     EXPORT("Export")
 }
 
@@ -95,18 +102,14 @@ data class TrackerInstance(
     val mode: TrackingMode = TrackingMode.POSITION,
     val anchorFrame: Int = 0,
     // Pattern box normalized half-width/half-height
-    val patternRadiusNorm: Float = 0.045f,
+    val patternRadiusNorm: Float = 0.05f,
     // Search box normalized half-width/half-height (larger than pattern box)
-    val searchRadiusNorm: Float = 0.12f,
+    val searchRadiusNorm: Float = 0.13f,
     val smoothingMethod: SmoothingMethod = SmoothingMethod.KALMAN,
-    val smoothingStrength: Float = 0.35f,
+    val smoothingStrength: Float = 0.40f,
     val keyframes: Map<Int, KeyframeData> = emptyMap(),
     val isEnabled: Boolean = true
 ) {
-    fun getFrame(frame: Int, useSmoothed: Boolean = true): KeyframeData? {
-        return keyframes[frame]
-    }
-
     fun colorHex(): String {
         val r = (color.red * 255).toInt().coerceIn(0, 255)
         val g = (color.green * 255).toInt().coerceIn(0, 255)
@@ -139,6 +142,18 @@ data class AttachedLayer(
     val effectHeightNorm: Float = 0.10f,
     val effectIntensity: Float = 0.65f,
     val isVisible: Boolean = true
+)
+
+data class FramingSettings(
+    val aspect: FramingAspect = FramingAspect.ORIGINAL,
+    val zoom: Float = 1.0f, // 1.0x..3.0x camera zoom / framing crop
+    val panOffsetX: Float = 0f, // Manual framing offset [-0.4..0.4]
+    val panOffsetY: Float = 0f,
+    val autoFrameFollow: Boolean = false, // Reels/Shorts/TikTok dynamic subject follow
+    val autoFrameDamping: Float = 0.65f, // 0..1 smoothness of camera follow
+    val autoFrameHeadroomY: Float = -0.04f, // Slightly upper-center for faces
+    val stabilizeStrength: Float = 0.85f,
+    val stabilizeAutoZoom: Boolean = true
 )
 
 data class EngineSettings(

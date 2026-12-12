@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.FaceRetouchingNatural
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.FirstPage
@@ -42,8 +44,11 @@ import androidx.compose.ui.unit.sp
 import com.example.models.TrackDirection
 import com.example.models.VideoMetadata
 import com.example.models.formatTimecode
+import com.example.ui.theme.AppleGlassBrushes
 import com.example.ui.theme.EditorColors
 import com.example.ui.theme.EditorMonoStyle
+import com.example.ui.theme.appleGlassPill
+import com.example.ui.theme.appleGlassSurface
 
 @Composable
 fun TransportBar(
@@ -54,6 +59,7 @@ fun TransportBar(
     hasActiveTracker: Boolean,
     selectedDirection: TrackDirection,
     onSelectDirection: (TrackDirection) -> Unit,
+    onAutoDetectSubject: () -> Unit,
     onJumpStart: () -> Unit,
     onStepBack: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -70,23 +76,21 @@ fun TransportBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(EditorColors.SurfacePanel)
-            .border(1.dp, EditorColors.BorderHairline)
+            .appleGlassSurface(shape = RoundedCornerShape(24.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Row 1: TrackIt-style Prominent START TRACKING button + Direction Selector
+        // Row 1: Roundy Direction Capsule + Auto-Lock Pill + Primary Liquid-Amber Start/Stop CTA
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Direction segmented pills (BWD / BOTH / FWD)
             Row(
                 modifier = Modifier
                     .height(40.dp)
-                    .border(1.dp, EditorColors.BorderStrong, RoundedCornerShape(3.dp))
-                    .clip(RoundedCornerShape(3.dp)),
+                    .appleGlassPill(shape = RoundedCornerShape(50))
+                    .padding(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 DirectionPill(
@@ -115,15 +119,39 @@ fun TransportBar(
                 )
             }
 
-            // Primary Start / Stop Tracking CTA
+            // One-tap Auto-Lock Face/Subject Pill
+            Column(
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(40.dp)
+                    .appleGlassPill(shape = RoundedCornerShape(50), highlighted = false)
+                    .clickable(enabled = enabled && !isTracking, onClick = onAutoDetectSubject)
+                    .testTag("auto_detect_subject_button"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FaceRetouchingNatural,
+                    contentDescription = "Auto-Lock Face or Subject",
+                    tint = if (enabled && !isTracking) EditorColors.Amber else EditorColors.TextMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "LOCK",
+                    style = EditorMonoStyle.copy(fontSize = 8.sp),
+                    color = if (enabled && !isTracking) EditorColors.TextPrimary else EditorColors.TextMuted
+                )
+            }
+
+            // Primary Start / Stop Tracking Capsule CTA
             if (isTracking) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(40.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(CircleShape)
                         .background(EditorColors.AlertRedBg)
-                        .border(1.dp, EditorColors.ConfidenceLow, RoundedCornerShape(3.dp))
+                        .border(1.dp, EditorColors.ConfidenceLow.copy(alpha = 0.8f), CircleShape)
                         .clickable(onClick = onStopTracking)
                         .testTag("track_stop_button"),
                     contentAlignment = Alignment.Center
@@ -135,10 +163,10 @@ fun TransportBar(
                             tint = EditorColors.ConfidenceLow,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "STOP TRACKING",
-                            style = EditorMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            text = "STOP TRACK",
+                            style = EditorMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = EditorColors.ConfidenceLow
                         )
                     }
@@ -149,12 +177,15 @@ fun TransportBar(
                     modifier = Modifier
                         .weight(1f)
                         .height(40.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(if (canTrack) EditorColors.Amber else EditorColors.SurfaceElevated)
+                        .clip(CircleShape)
+                        .background(
+                            color = if (canTrack) EditorColors.Amber else EditorColors.SurfaceElevated,
+                            shape = CircleShape
+                        )
                         .border(
                             1.dp,
                             if (canTrack) EditorColors.Amber else EditorColors.BorderHairline,
-                            RoundedCornerShape(3.dp)
+                            CircleShape
                         )
                         .clickable(enabled = canTrack) { onStartTracking(selectedDirection) }
                         .testTag("start_tracking_button"),
@@ -167,10 +198,10 @@ fun TransportBar(
                             tint = if (canTrack) EditorColors.AmberTextOn else EditorColors.TextMuted,
                             modifier = Modifier.size(17.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = "START TRACKING",
-                            style = EditorMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            style = EditorMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = if (canTrack) EditorColors.AmberTextOn else EditorColors.TextMuted
                         )
                     }
@@ -178,7 +209,7 @@ fun TransportBar(
             }
         }
 
-        // Hairline divider
+        // Subtle glass divider line
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -186,11 +217,9 @@ fun TransportBar(
                 .background(EditorColors.BorderHairline)
         )
 
-        // Row 2: Timecode readout + Playback Transport
+        // Row 2: Timecode readout + Circular Glass Playback Transport
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -209,7 +238,7 @@ fun TransportBar(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 TransportIconButton(
                     icon = Icons.Outlined.FirstPage,
@@ -229,6 +258,7 @@ fun TransportBar(
                     icon = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     enabled = enabled && !isTracking,
+                    highlighted = isPlaying,
                     tint = if (isPlaying) EditorColors.Amber else EditorColors.TextPrimary,
                     testTag = "transport_play_pause",
                     onClick = onTogglePlay
@@ -261,11 +291,6 @@ private fun DirectionPill(
     testTag: String,
     onClick: () -> Unit
 ) {
-    val bg = when {
-        !enabled -> EditorColors.SurfacePanel
-        selected -> EditorColors.AmberTint
-        else -> EditorColors.SurfaceElevated
-    }
     val fg = when {
         !enabled -> EditorColors.TextMuted
         selected -> EditorColors.Amber
@@ -273,16 +298,20 @@ private fun DirectionPill(
     }
     Column(
         modifier = Modifier
-            .width(42.dp)
-            .height(40.dp)
-            .background(bg)
+            .width(36.dp)
+            .height(36.dp)
+            .clip(CircleShape)
+            .background(if (selected && enabled) EditorColors.AmberTint else Color.Transparent)
+            .then(
+                if (selected && enabled) Modifier.border(1.dp, EditorColors.Amber.copy(alpha = 0.55f), CircleShape) else Modifier
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(14.dp))
-        Text(label, style = EditorMonoStyle.copy(fontSize = 8.5.sp), color = fg)
+        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(13.dp))
+        Text(label, style = EditorMonoStyle.copy(fontSize = 7.5.sp), color = fg)
     }
 }
 
@@ -292,15 +321,15 @@ private fun TransportIconButton(
     contentDescription: String,
     enabled: Boolean,
     testTag: String,
+    highlighted: Boolean = false,
     tint: Color = EditorColors.TextPrimary,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .size(40.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(EditorColors.SurfaceElevated.copy(alpha = if (enabled) 0.7f else 0.3f))
+            .size(38.dp)
+            .appleGlassPill(shape = CircleShape, highlighted = highlighted)
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center
@@ -309,7 +338,7 @@ private fun TransportIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = if (enabled) tint else EditorColors.TextMuted,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
         )
     }
 }

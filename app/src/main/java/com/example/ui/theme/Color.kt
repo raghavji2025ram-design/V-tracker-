@@ -2,32 +2,40 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Neutral Dark Pro-Editor Palette (DaVinci Resolve-inspired)
+// Minimal High-Performance Pro-Editor Palette (100% opaque surfaces = zero alpha-blending overdraw)
 object EditorColors {
-    val BgCanvas = Color(0xFF111113)
-    val BgPrimary = Color(0xFF161618)
-    val SurfacePanel = Color(0xFF1C1C1F)
-    val SurfaceElevated = Color(0xFF232327)
-    val SurfaceHover = Color(0xFF2B2B30)
+    val BgCanvas = Color(0xFF0A0A0D)
+    val BgPrimary = Color(0xFF0E0E12)
 
-    val BorderHairline = Color(0xFF2E2E34)
-    val BorderStrong = Color(0xFF3E3E46)
+    val SurfacePanel = Color(0xFF141418)
+    val SurfaceElevated = Color(0xFF1D1D23)
+    val SurfaceHover = Color(0xFF26262E)
+    val GlassTopFill = SurfacePanel
+    val GlassBottomFill = SurfacePanel
+    val GlassCapsuleFill = SurfaceElevated
 
-    val TextPrimary = Color(0xFFE6E6EA)
-    val TextSecondary = Color(0xFF9C9CA6)
-    val TextMuted = Color(0xFF666670)
+    // Crisp opaque 1dp borders (no GPU blend pass)
+    val BorderHairline = Color(0xFF26262F)
+    val BorderStrong = Color(0xFF393946)
+    val GlassSpecularTop = BorderStrong
+    val GlassSpecularBottom = BorderHairline
+    val GlassInnerSheen = Color.Transparent
 
-    // Single primary accent: Amber, used sparingly
+    val TextPrimary = Color(0xFFF5F5F7)
+    val TextSecondary = Color(0xFFA8A8B3)
+    val TextMuted = Color(0xFF6E6E78)
+
+    // Warm Amber primary accent
     val Amber = Color(0xFFF59E0B)
     val AmberDark = Color(0xFFD97706)
-    val AmberTint = Color(0x26F59E0B)
+    val AmberTint = Color(0xFF2A2112)
     val AmberTextOn = Color(0xFF111113)
 
     // Semantic confidence & alert tones
     val ConfidenceHigh = Color(0xFF34D399)
     val ConfidenceMid = Color(0xFFF59E0B)
-    val ConfidenceLow = Color(0xFFEF4444)
-    val AlertRedBg = Color(0x29EF4444)
+    val ConfidenceLow = Color(0xFFFF453A)
+    val AlertRedBg = Color(0xFF2D1618)
 
     // Multi-tracker overlay colors (distinct, high-contrast on footage)
     val TrackerPalette = listOf(

@@ -13,11 +13,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -25,11 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FaceRetouchingNatural
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TableChart
@@ -58,38 +61,45 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.export.VideoExporter
 import com.example.models.AttachedLayer
 import com.example.models.EngineSettings
 import com.example.models.ExportStatus
+import com.example.models.FramingAspect
+import com.example.models.FramingSettings
 import com.example.models.InspectorTab
 import com.example.models.LayerType
 import com.example.models.SmoothingMethod
 import com.example.models.TrackerInstance
 import com.example.models.TrackingMode
 import com.example.models.VideoMetadata
+import com.example.ui.theme.AppleGlassBrushes
 import com.example.ui.theme.EditorColors
 import com.example.ui.theme.EditorMonoStyle
 import com.example.ui.theme.EditorTypography
+import com.example.ui.theme.appleGlassPill
+import com.example.ui.theme.appleGlassSurface
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
 fun InspectorTabBar(
     selectedTab: InspectorTab,
+    isExpanded: Boolean,
     onSelectTab: (InspectorTab) -> Unit,
-    applyNavPadding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(EditorColors.SurfacePanel)
-            .border(1.dp, EditorColors.BorderHairline)
-            .then(if (applyNavPadding) Modifier.navigationBarsPadding() else Modifier)
-            .height(48.dp)
+            .appleGlassSurface(shape = RoundedCornerShape(50))
+            .padding(4.dp)
+            .height(44.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         InspectorTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
+            val selected = isExpanded && tab == selectedTab
             val icon = when (tab) {
                 InspectorTab.TRACKER -> Icons.Outlined.CenterFocusWeak
                 InspectorTab.LAYERS -> Icons.Outlined.Layers
@@ -100,29 +110,30 @@ fun InspectorTabBar(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(if (selected) EditorColors.AmberTint else Color.Transparent)
+                    .then(
+                        if (selected) {
+                            Modifier.border(1.dp, AppleGlassBrushes.amberRim, CircleShape)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable { onSelectTab(tab) }
-                    .background(if (selected) EditorColors.SurfaceElevated else EditorColors.SurfacePanel)
                     .testTag("tab_${tab.name.lowercase()}"),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(if (selected) EditorColors.Amber else Color.Transparent)
-                )
                 Icon(
                     imageVector = icon,
                     contentDescription = tab.label,
                     tint = if (selected) EditorColors.Amber else EditorColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
                 Text(
                     text = tab.label.uppercase(),
-                    style = EditorMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (selected) EditorColors.Amber else EditorColors.TextSecondary,
-                    modifier = Modifier.padding(bottom = 4.dp)
+                    style = EditorMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (selected) EditorColors.Amber else EditorColors.TextSecondary
                 )
             }
         }
@@ -140,9 +151,12 @@ fun InspectorContentPanel(
     selectedTrackerId: String?,
     layers: List<AttachedLayer>,
     selectedLayerId: String?,
+    framing: FramingSettings,
     settings: EngineSettings,
     exportStatus: ExportStatus,
+    onCollapsePanel: (() -> Unit)? = null,
     onAddTracker: () -> Unit,
+    onAutoDetectSubject: () -> Unit,
     onSelectTracker: (String) -> Unit,
     onDeleteTracker: (String) -> Unit,
     onToggleTrackerEnabled: (String) -> Unit,
@@ -158,11 +172,16 @@ fun InspectorContentPanel(
     onDeleteLayer: (String) -> Unit,
     onChangeSmoothing: (String, SmoothingMethod, Float) -> Unit,
     onTogglePreviewStabilized: (Boolean) -> Unit,
+    onSetFramingAspect: (FramingAspect) -> Unit,
+    onUpdateFraming: ((FramingSettings) -> FramingSettings) -> Unit,
+    onResetFraming: () -> Unit,
     onExportVideo: () -> Unit,
     onCancelExport: () -> Unit,
     onExportJson: () -> Unit,
     onExportCsv: () -> Unit,
     onShareLastExport: (android.net.Uri, String) -> Unit,
+    onCopyConfig: () -> Unit,
+    onShareConfig: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeTracker = trackers.firstOrNull { it.id == selectedTrackerId } ?: trackers.firstOrNull()
@@ -171,60 +190,104 @@ fun InspectorContentPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(EditorColors.BgPrimary)
-            .verticalScroll(scrollState)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .appleGlassSurface(shape = RoundedCornerShape(26.dp))
     ) {
-        when (selectedTab) {
-            InspectorTab.TRACKER -> TrackerTabContent(
-                metadata = metadata,
-                trackers = trackers,
-                activeTracker = activeTracker,
-                onAddTracker = onAddTracker,
-                onSelectTracker = onSelectTracker,
-                onDeleteTracker = onDeleteTracker,
-                onToggleTrackerEnabled = onToggleTrackerEnabled,
-                onChangeTrackerMode = onChangeTrackerMode,
-                onResizeTrackerBoxes = onResizeTrackerBoxes,
-                onClearTrackerPath = onClearTrackerPath,
-                onJumpNextRedFrame = onJumpNextRedFrame,
-                onRecenterTracker = onRecenterTracker
-            )
+        if (onCollapsePanel != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onCollapsePanel)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("collapse_inspector_bar"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = selectedTab.label.uppercase(),
+                    style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                    color = EditorColors.Amber
+                )
+                Box(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(EditorColors.BorderStrong)
+                )
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Collapse Panel",
+                    tint = EditorColors.TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
 
-            InspectorTab.LAYERS -> LayersTabContent(
-                trackers = trackers,
-                activeTracker = activeTracker,
-                layers = layers,
-                selectedLayerId = selectedLayerId,
-                onAddLayer = onAddLayer,
-                onPickImageForLayer = onPickImageForLayer,
-                onSelectLayer = onSelectLayer,
-                onUpdateLayer = onUpdateLayer,
-                onDeleteLayer = onDeleteLayer
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = if (onCollapsePanel == null) 12.dp else 2.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            when (selectedTab) {
+                InspectorTab.TRACKER -> TrackerTabContent(
+                    metadata = metadata,
+                    trackers = trackers,
+                    activeTracker = activeTracker,
+                    onAddTracker = onAddTracker,
+                    onAutoDetectSubject = onAutoDetectSubject,
+                    onSelectTracker = onSelectTracker,
+                    onDeleteTracker = onDeleteTracker,
+                    onToggleTrackerEnabled = onToggleTrackerEnabled,
+                    onChangeTrackerMode = onChangeTrackerMode,
+                    onResizeTrackerBoxes = onResizeTrackerBoxes,
+                    onClearTrackerPath = onClearTrackerPath,
+                    onJumpNextRedFrame = onJumpNextRedFrame,
+                    onRecenterTracker = onRecenterTracker
+                )
 
-            InspectorTab.SMOOTH -> SmoothTabContent(
-                metadata = metadata,
-                activeTracker = activeTracker,
-                previewStabilized = settings.previewStabilized,
-                onChangeSmoothing = onChangeSmoothing,
-                onTogglePreviewStabilized = onTogglePreviewStabilized
-            )
+                InspectorTab.LAYERS -> LayersTabContent(
+                    trackers = trackers,
+                    activeTracker = activeTracker,
+                    layers = layers,
+                    selectedLayerId = selectedLayerId,
+                    onAddLayer = onAddLayer,
+                    onPickImageForLayer = onPickImageForLayer,
+                    onSelectLayer = onSelectLayer,
+                    onUpdateLayer = onUpdateLayer,
+                    onDeleteLayer = onDeleteLayer
+                )
 
-            InspectorTab.EXPORT -> ExportTabContent(
-                metadata = metadata,
-                inFrame = inFrame,
-                outFrame = outFrame,
-                trackers = trackers,
-                layers = layers,
-                exportStatus = exportStatus,
-                onExportVideo = onExportVideo,
-                onCancelExport = onCancelExport,
-                onExportJson = onExportJson,
-                onExportCsv = onExportCsv,
-                onShareLastExport = onShareLastExport
-            )
+                InspectorTab.SMOOTH -> FramingAndSmoothTabContent(
+                    metadata = metadata,
+                    activeTracker = activeTracker,
+                    framing = framing,
+                    previewStabilized = settings.previewStabilized,
+                    onChangeSmoothing = onChangeSmoothing,
+                    onTogglePreviewStabilized = onTogglePreviewStabilized,
+                    onSetFramingAspect = onSetFramingAspect,
+                    onUpdateFraming = onUpdateFraming,
+                    onResetFraming = onResetFraming
+                )
+
+                InspectorTab.EXPORT -> ExportTabContent(
+                    metadata = metadata,
+                    inFrame = inFrame,
+                    outFrame = outFrame,
+                    trackers = trackers,
+                    layers = layers,
+                    framing = framing,
+                    exportStatus = exportStatus,
+                    onExportVideo = onExportVideo,
+                    onCancelExport = onCancelExport,
+                    onExportJson = onExportJson,
+                    onExportCsv = onExportCsv,
+                    onShareLastExport = onShareLastExport,
+                    onCopyConfig = onCopyConfig,
+                    onShareConfig = onShareConfig
+                )
+            }
         }
     }
 }
@@ -235,6 +298,7 @@ private fun TrackerTabContent(
     trackers: List<TrackerInstance>,
     activeTracker: TrackerInstance?,
     onAddTracker: () -> Unit,
+    onAutoDetectSubject: () -> Unit,
     onSelectTracker: (String) -> Unit,
     onDeleteTracker: (String) -> Unit,
     onToggleTrackerEnabled: (String) -> Unit,
@@ -244,7 +308,6 @@ private fun TrackerTabContent(
     onJumpNextRedFrame: (String) -> Unit,
     onRecenterTracker: (String) -> Unit
 ) {
-    // Tracker chips row
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -254,11 +317,9 @@ private fun TrackerTabContent(
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(2.dp))
-                .background(EditorColors.AmberTint)
-                .border(1.dp, EditorColors.Amber, RoundedCornerShape(2.dp))
+                .appleGlassPill(shape = CircleShape, highlighted = true)
                 .clickable(enabled = metadata != null, onClick = onAddTracker)
-                .padding(horizontal = 8.dp, vertical = 5.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
                 .testTag("add_tracker_button")
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -268,26 +329,40 @@ private fun TrackerTabContent(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .appleGlassPill(shape = CircleShape)
+                .clickable(enabled = metadata != null, onClick = onAutoDetectSubject)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("tracker_auto_lock_button")
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.FaceRetouchingNatural, contentDescription = "Auto Lock Face", tint = EditorColors.Amber, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("AUTO LOCK", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextPrimary)
+            }
+        }
+
         trackers.forEach { t ->
             val selected = t.id == activeTracker?.id
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (selected) EditorColors.SurfaceElevated else EditorColors.SurfacePanel)
+                    .clip(CircleShape)
+                    .background(if (selected) EditorColors.SurfaceHover else EditorColors.SurfaceElevated)
                     .border(
                         1.dp,
                         if (selected) t.color else EditorColors.BorderHairline,
-                        RoundedCornerShape(2.dp)
+                        CircleShape
                     )
                     .clickable { onSelectTracker(t.id) }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .size(7.dp)
-                        .background(t.color, RoundedCornerShape(1.dp))
+                        .background(t.color, CircleShape)
                 )
                 Text(
                     text = t.name,
@@ -325,19 +400,21 @@ private fun TrackerTabContent(
         return
     }
 
-    // Mode segmented selector: POS | P+S+R | STAB | PLANAR
+    // Apple-style rounded segmented mode selector
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp)),
-        horizontalArrangement = Arrangement.spacedBy(1.dp)
+            .appleGlassPill(shape = CircleShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         TrackingMode.entries.forEach { mode ->
             val selected = mode == activeTracker.mode
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .background(if (selected) EditorColors.Amber else EditorColors.SurfacePanel)
+                    .clip(CircleShape)
+                    .background(if (selected) EditorColors.Amber else Color.Transparent)
                     .clickable { onChangeTrackerMode(activeTracker.id, mode) }
                     .padding(vertical = 6.dp)
                     .testTag("mode_${mode.name.lowercase()}"),
@@ -345,14 +422,13 @@ private fun TrackerTabContent(
             ) {
                 Text(
                     text = mode.shortLabel,
-                    style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                    style = EditorMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
                     color = if (selected) EditorColors.AmberTextOn else EditorColors.TextSecondary
                 )
             }
         }
     }
 
-    // Pattern Box & Search Box sizes
     CompactProSlider(
         label = "PATTERN BOX",
         valueText = "${(activeTracker.patternRadiusNorm * 200f).roundToInt()}%",
@@ -374,10 +450,9 @@ private fun TrackerTabContent(
         }
     )
 
-    // Path utility actions
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         val redCount = activeTracker.keyframes.values.count { it.isLowConfidence }
         SmallActionButton(
@@ -414,7 +489,6 @@ private fun LayersTabContent(
     onUpdateLayer: (AttachedLayer) -> Unit,
     onDeleteLayer: (String) -> Unit
 ) {
-    // Add Layer buttons
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -443,22 +517,19 @@ private fun LayersTabContent(
         return
     }
 
-    // Layer selector chips
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         layers.forEach { l ->
             val selected = l.id == (selectedLayerId ?: layers.firstOrNull()?.id)
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (selected) EditorColors.SurfaceElevated else EditorColors.SurfacePanel)
-                    .border(1.dp, if (selected) EditorColors.Amber else EditorColors.BorderHairline, RoundedCornerShape(2.dp))
+                    .appleGlassPill(shape = CircleShape, highlighted = selected)
                     .clickable { onSelectLayer(l.id) }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
@@ -489,14 +560,13 @@ private fun LayersTabContent(
 
     val selLayer = layers.firstOrNull { it.id == selectedLayerId } ?: layers.first()
 
-    // Attached tracker binding selector
     if (trackers.size > 1) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text("TRACKER:", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary)
             trackers.forEach { t ->
@@ -506,31 +576,29 @@ private fun LayersTabContent(
                     style = EditorMonoStyle.copy(fontSize = 10.sp),
                     color = if (bound) EditorColors.AmberTextOn else EditorColors.TextSecondary,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (bound) EditorColors.Amber else EditorColors.SurfacePanel)
-                        .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
+                        .clip(CircleShape)
+                        .background(if (bound) EditorColors.Amber else EditorColors.SurfaceElevated)
+                        .border(1.dp, EditorColors.BorderHairline, CircleShape)
                         .clickable { onUpdateLayer(selLayer.copy(trackerId = t.id)) }
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
     }
 
-    // Type-specific controls
     when (selLayer.type) {
         LayerType.TEXT -> {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("TEXT", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary)
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .background(EditorColors.SurfaceElevated, RoundedCornerShape(2.dp))
-                        .border(1.dp, EditorColors.BorderStrong, RoundedCornerShape(2.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .appleGlassPill(shape = RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     BasicTextField(
                         value = selLayer.textContent,
@@ -554,12 +622,12 @@ private fun LayersTabContent(
                 swatches.forEach { argb ->
                     Box(
                         modifier = Modifier
-                            .size(20.dp)
-                            .background(Color(argb), RoundedCornerShape(2.dp))
+                            .size(22.dp)
+                            .background(Color(argb), CircleShape)
                             .border(
                                 if (selLayer.textColorArgb == argb) 2.dp else 1.dp,
                                 if (selLayer.textColorArgb == argb) EditorColors.TextPrimary else EditorColors.BorderHairline,
-                                RoundedCornerShape(2.dp)
+                                CircleShape
                             )
                             .clickable { onUpdateLayer(selLayer.copy(textColorArgb = argb)) }
                     )
@@ -570,9 +638,9 @@ private fun LayersTabContent(
                     style = EditorMonoStyle.copy(fontSize = 10.sp),
                     color = if (selLayer.textBgEnabled) EditorColors.Amber else EditorColors.TextMuted,
                     modifier = Modifier
-                        .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
+                        .appleGlassPill(shape = CircleShape, highlighted = selLayer.textBgEnabled)
                         .clickable { onUpdateLayer(selLayer.copy(textBgEnabled = !selLayer.textBgEnabled)) }
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }
             CompactProSlider(
@@ -587,11 +655,11 @@ private fun LayersTabContent(
         LayerType.IMAGE -> {
             OutlinedButton(
                 onClick = { onPickImageForLayer(selLayer.id) },
-                shape = RoundedCornerShape(2.dp),
+                shape = CircleShape,
                 border = BorderStroke(1.dp, EditorColors.BorderStrong),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(34.dp)
+                    .height(38.dp)
             ) {
                 Text(
                     text = if (selLayer.imageBitmap == null) "Select Overlay Image" else "Replace Overlay Image",
@@ -626,7 +694,6 @@ private fun LayersTabContent(
         }
     }
 
-    // Shared Offset / Scale / Opacity
     CompactProSlider(
         label = "OFFSET X",
         valueText = String.format("%+.2f", selLayer.offsetX),
@@ -658,37 +725,56 @@ private fun LayersTabContent(
 }
 
 @Composable
-private fun SmoothTabContent(
+private fun FramingAndSmoothTabContent(
     metadata: VideoMetadata?,
     activeTracker: TrackerInstance?,
+    framing: FramingSettings,
     previewStabilized: Boolean,
     onChangeSmoothing: (String, SmoothingMethod, Float) -> Unit,
-    onTogglePreviewStabilized: (Boolean) -> Unit
+    onTogglePreviewStabilized: (Boolean) -> Unit,
+    onSetFramingAspect: (FramingAspect) -> Unit,
+    onUpdateFraming: ((FramingSettings) -> FramingSettings) -> Unit,
+    onResetFraming: () -> Unit
 ) {
-    if (activeTracker == null) {
-        Text("No active tracker.", style = EditorTypography.bodySmall, color = EditorColors.TextMuted)
-        return
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("DYNAMIC FRAMING", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.Amber)
+        Text(
+            text = "RESET",
+            style = EditorMonoStyle.copy(fontSize = 9.5.sp),
+            color = EditorColors.TextSecondary,
+            modifier = Modifier
+                .appleGlassPill(shape = CircleShape)
+                .clickable(onClick = onResetFraming)
+                .padding(horizontal = 9.dp, vertical = 3.dp)
+                .testTag("reset_framing_button")
+        )
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp)),
-        horizontalArrangement = Arrangement.spacedBy(1.dp)
+            .appleGlassPill(shape = CircleShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        SmoothingMethod.entries.forEach { method ->
-            val selected = method == activeTracker.smoothingMethod
+        FramingAspect.entries.forEach { aspect ->
+            val selected = aspect == framing.aspect
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .background(if (selected) EditorColors.Amber else EditorColors.SurfacePanel)
-                    .clickable { onChangeSmoothing(activeTracker.id, method, activeTracker.smoothingStrength) }
-                    .padding(vertical = 7.dp)
-                    .testTag("smooth_${method.name.lowercase()}"),
+                    .clip(CircleShape)
+                    .background(if (selected) EditorColors.Amber else Color.Transparent)
+                    .clickable { onSetFramingAspect(aspect) }
+                    .padding(vertical = 6.dp)
+                    .testTag("aspect_${aspect.name.lowercase()}"),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = method.label.uppercase(),
+                    text = aspect.shortLabel,
                     style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                     color = if (selected) EditorColors.AmberTextOn else EditorColors.TextSecondary
                 )
@@ -696,54 +782,116 @@ private fun SmoothTabContent(
         }
     }
 
-    CompactProSlider(
-        label = "FILTER STRENGTH",
-        valueText = "${(activeTracker.smoothingStrength * 100f).roundToInt()}%",
-        value = activeTracker.smoothingStrength,
-        range = 0f..1f,
-        onValueChange = { onChangeSmoothing(activeTracker.id, activeTracker.smoothingMethod, it) }
+    CompactSwitchRow(
+        label = "AUTO-FRAME SUBJECT FOLLOW",
+        checked = framing.autoFrameFollow,
+        testTag = "auto_frame_follow_switch",
+        onCheckedChange = { enabled -> onUpdateFraming { it.copy(autoFrameFollow = enabled) } }
     )
 
-    // Compute live average raw-vs-smoothed jitter reduction in pixels
-    val avgDeltaPx = if (metadata != null && activeTracker.keyframes.isNotEmpty()) {
-        val sum = activeTracker.keyframes.values.sumOf { kf ->
-            hypot((kf.x - kf.smoothX) * metadata.width.toDouble(), (kf.y - kf.smoothY) * metadata.height.toDouble())
-        }
-        (sum / activeTracker.keyframes.size.toDouble()).toFloat()
-    } else 0f
+    CompactProSlider(
+        label = "FRAMING ZOOM",
+        valueText = String.format("%.2fx", framing.zoom),
+        value = framing.zoom,
+        range = 1.0f..3.0f,
+        onValueChange = { z -> onUpdateFraming { it.copy(zoom = z) } }
+    )
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(EditorColors.SurfacePanel, RoundedCornerShape(2.dp))
-            .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text("MEAN JITTER SUPPRESSED", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary)
-        Text(String.format("%.2f px", avgDeltaPx), style = EditorMonoStyle, color = EditorColors.ConfidenceHigh)
+    if (framing.autoFrameFollow || activeTracker?.mode == TrackingMode.AUTO_FRAME) {
+        CompactProSlider(
+            label = "CAMERA FOLLOW DAMPING",
+            valueText = "${(framing.autoFrameDamping * 100f).roundToInt()}%",
+            value = framing.autoFrameDamping,
+            range = 0f..1f,
+            onValueChange = { d -> onUpdateFraming { it.copy(autoFrameDamping = d) } }
+        )
+        CompactProSlider(
+            label = "HEADROOM OFFSET",
+            valueText = String.format("%+.2f", framing.autoFrameHeadroomY),
+            value = framing.autoFrameHeadroomY,
+            range = -0.15f..0.15f,
+            onValueChange = { h -> onUpdateFraming { it.copy(autoFrameHeadroomY = h) } }
+        )
     }
 
-    if (activeTracker.mode == TrackingMode.STABILIZE) {
+    CompactSwitchRow(
+        label = "PREVIEW STABILIZE / FRAMING",
+        checked = previewStabilized,
+        testTag = "preview_stabilized_switch",
+        onCheckedChange = onTogglePreviewStabilized
+    )
+
+    if (activeTracker?.mode == TrackingMode.STABILIZE) {
+        CompactProSlider(
+            label = "STABILIZE STRENGTH",
+            valueText = "${(framing.stabilizeStrength * 100f).roundToInt()}%",
+            value = framing.stabilizeStrength,
+            range = 0f..1f,
+            onValueChange = { s -> onUpdateFraming { it.copy(stabilizeStrength = s) } }
+        )
+        CompactSwitchRow(
+            label = "STABILIZE EDGE AUTO-ZOOM",
+            checked = framing.stabilizeAutoZoom,
+            testTag = "stabilize_auto_zoom_switch",
+            onCheckedChange = { az -> onUpdateFraming { it.copy(stabilizeAutoZoom = az) } }
+        )
+    }
+
+    if (activeTracker != null) {
+        Text("PATH SMOOTHING", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(EditorColors.SurfacePanel, RoundedCornerShape(2.dp))
-                .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .appleGlassPill(shape = CircleShape)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            SmoothingMethod.entries.forEach { method ->
+                val selected = method == activeTracker.smoothingMethod
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(if (selected) EditorColors.Amber else Color.Transparent)
+                        .clickable { onChangeSmoothing(activeTracker.id, method, activeTracker.smoothingStrength) }
+                        .padding(vertical = 7.dp)
+                        .testTag("smooth_${method.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = method.label.uppercase(),
+                        style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (selected) EditorColors.AmberTextOn else EditorColors.TextSecondary
+                    )
+                }
+            }
+        }
+
+        CompactProSlider(
+            label = "FILTER STRENGTH",
+            valueText = "${(activeTracker.smoothingStrength * 100f).roundToInt()}%",
+            value = activeTracker.smoothingStrength,
+            range = 0f..1f,
+            onValueChange = { onChangeSmoothing(activeTracker.id, activeTracker.smoothingMethod, it) }
+        )
+
+        val avgDeltaPx = if (metadata != null && activeTracker.keyframes.isNotEmpty()) {
+            val sum = activeTracker.keyframes.values.sumOf { kf ->
+                hypot((kf.x - kf.smoothX) * metadata.width.toDouble(), (kf.y - kf.smoothY) * metadata.height.toDouble())
+            }
+            (sum / activeTracker.keyframes.size.toDouble()).toFloat()
+        } else 0f
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .appleGlassPill(shape = RoundedCornerShape(18.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("PREVIEW STABILIZED FRAME", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextPrimary)
-            Switch(
-                checked = previewStabilized,
-                onCheckedChange = onTogglePreviewStabilized,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = EditorColors.AmberTextOn,
-                    checkedTrackColor = EditorColors.Amber
-                )
-            )
+            Text("MEAN JITTER SUPPRESSED", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary)
+            Text(String.format("%.2f px", avgDeltaPx), style = EditorMonoStyle, color = EditorColors.ConfidenceHigh)
         }
     }
 }
@@ -755,26 +903,29 @@ private fun ExportTabContent(
     outFrame: Int,
     trackers: List<TrackerInstance>,
     layers: List<AttachedLayer>,
+    framing: FramingSettings,
     exportStatus: ExportStatus,
     onExportVideo: () -> Unit,
     onCancelExport: () -> Unit,
     onExportJson: () -> Unit,
     onExportCsv: () -> Unit,
-    onShareLastExport: (android.net.Uri, String) -> Unit
+    onShareLastExport: (android.net.Uri, String) -> Unit,
+    onCopyConfig: () -> Unit,
+    onShareConfig: () -> Unit
 ) {
     val enabled = metadata != null
     val frameSpan = if (metadata != null) (outFrame - inFrame + 1).coerceAtLeast(1) else 0
+    val outDims = metadata?.let { VideoExporter.computeExportDimensions(it.width, it.height, framing.aspect) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(EditorColors.SurfacePanel, RoundedCornerShape(2.dp))
-            .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .appleGlassPill(shape = RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
-            text = if (metadata != null) "${metadata.width}x${metadata.height} · ${frameSpan}F RANGE" else "NO CLIP",
+            text = if (outDims != null) "${outDims.first}x${outDims.second} (${framing.aspect.shortLabel}) · ${frameSpan}F" else "NO CLIP",
             style = EditorMonoStyle.copy(fontSize = 10.sp),
             color = EditorColors.TextSecondary
         )
@@ -790,10 +941,9 @@ private fun ExportTabContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(EditorColors.SurfacePanel, RoundedCornerShape(2.dp))
-                    .border(1.dp, EditorColors.Amber, RoundedCornerShape(2.dp))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .appleGlassSurface(shape = RoundedCornerShape(20.dp), borderBrush = AppleGlassBrushes.amberRim)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -817,13 +967,16 @@ private fun ExportTabContent(
                     },
                     color = EditorColors.Amber,
                     trackColor = EditorColors.SurfaceElevated,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
                 )
                 OutlinedButton(
                     onClick = onCancelExport,
-                    shape = RoundedCornerShape(2.dp),
+                    shape = CircleShape,
                     border = BorderStroke(1.dp, EditorColors.ConfidenceLow),
-                    modifier = Modifier.fillMaxWidth().height(32.dp)
+                    modifier = Modifier.fillMaxWidth().height(36.dp)
                 ) {
                     Text("Cancel Export", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.ConfidenceLow)
                 }
@@ -838,10 +991,10 @@ private fun ExportTabContent(
                     containerColor = EditorColors.Amber,
                     contentColor = EditorColors.AmberTextOn
                 ),
-                shape = RoundedCornerShape(2.dp),
+                shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
+                    .height(42.dp)
                     .testTag("export_video_button")
             ) {
                 Text("EXPORT RENDERED VIDEO (MP4)", style = EditorMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold))
@@ -851,16 +1004,16 @@ private fun ExportTabContent(
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         OutlinedButton(
             onClick = onExportJson,
             enabled = enabled && trackers.any { it.keyframes.isNotEmpty() },
-            shape = RoundedCornerShape(2.dp),
+            shape = CircleShape,
             border = BorderStroke(1.dp, EditorColors.BorderStrong),
             modifier = Modifier
                 .weight(1f)
-                .height(34.dp)
+                .height(36.dp)
                 .testTag("export_json_button")
         ) {
             Icon(Icons.Outlined.DataObject, contentDescription = null, tint = EditorColors.TextPrimary, modifier = Modifier.size(14.dp))
@@ -871,11 +1024,11 @@ private fun ExportTabContent(
         OutlinedButton(
             onClick = onExportCsv,
             enabled = enabled && trackers.any { it.keyframes.isNotEmpty() },
-            shape = RoundedCornerShape(2.dp),
+            shape = CircleShape,
             border = BorderStroke(1.dp, EditorColors.BorderStrong),
             modifier = Modifier
                 .weight(1f)
-                .height(34.dp)
+                .height(36.dp)
                 .testTag("export_csv_button")
         ) {
             Icon(Icons.Outlined.TableChart, contentDescription = null, tint = EditorColors.TextPrimary, modifier = Modifier.size(14.dp))
@@ -884,13 +1037,47 @@ private fun ExportTabContent(
         }
     }
 
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = onCopyConfig,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, EditorColors.BorderStrong),
+            modifier = Modifier
+                .weight(1f)
+                .height(36.dp)
+                .testTag("copy_config_button")
+        ) {
+            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Config", tint = EditorColors.Amber, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("COPY CONFIG", style = EditorMonoStyle.copy(fontSize = 9.5.sp), color = EditorColors.TextPrimary)
+        }
+
+        OutlinedButton(
+            onClick = onShareConfig,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, EditorColors.BorderStrong),
+            modifier = Modifier
+                .weight(1f)
+                .height(36.dp)
+                .testTag("share_config_button")
+        ) {
+            Icon(Icons.Outlined.Share, contentDescription = "Share Config", tint = EditorColors.Amber, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("SHARE CONFIG", style = EditorMonoStyle.copy(fontSize = 9.5.sp), color = EditorColors.TextPrimary)
+        }
+    }
+
     if (exportStatus is ExportStatus.Completed) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(EditorColors.SurfacePanel, RoundedCornerShape(2.dp))
-                .border(1.dp, EditorColors.ConfidenceHigh, RoundedCornerShape(2.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF13261E))
+                .border(1.dp, EditorColors.ConfidenceHigh, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -916,6 +1103,34 @@ private fun ExportTabContent(
             text = exportStatus.message,
             style = EditorMonoStyle.copy(fontSize = 10.sp),
             color = EditorColors.ConfidenceLow
+        )
+    }
+}
+
+@Composable
+private fun CompactSwitchRow(
+    label: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .appleGlassPill(shape = RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextPrimary)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = EditorColors.AmberTextOn,
+                checkedTrackColor = EditorColors.Amber
+            )
         )
     }
 }
@@ -963,11 +1178,9 @@ private fun LayerAddChip(
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(2.dp))
-            .background(EditorColors.SurfacePanel)
-            .border(1.dp, if (enabled) EditorColors.BorderStrong else EditorColors.BorderHairline, RoundedCornerShape(2.dp))
+            .appleGlassPill(shape = CircleShape)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 6.dp)
+            .padding(vertical = 7.dp)
             .testTag(testTag),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
@@ -988,8 +1201,8 @@ private fun SmallActionButton(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(2.dp))
-            .background(if (highlight) EditorColors.AlertRedBg else EditorColors.SurfacePanel)
+            .clip(CircleShape)
+            .background(if (highlight) EditorColors.AlertRedBg else EditorColors.SurfaceElevated)
             .border(
                 1.dp,
                 when {
@@ -997,10 +1210,10 @@ private fun SmallActionButton(
                     highlight -> EditorColors.ConfidenceLow
                     else -> EditorColors.BorderStrong
                 },
-                RoundedCornerShape(2.dp)
+                CircleShape
             )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 7.dp),
+            .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

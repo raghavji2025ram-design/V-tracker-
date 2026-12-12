@@ -13,6 +13,8 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.example.models.AttachedLayer
 import com.example.models.ExportProgress
+import com.example.models.FramingAspect
+import com.example.models.FramingSettings
 import com.example.models.TrackerInstance
 import com.example.models.VideoMetadata
 import com.example.tracker.VideoFrameDecoder
@@ -24,12 +26,11 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Renders the video frame-by-frame with stabilization and attached layers (Text, Image, Blur, Mosaic),
- * encodes H.264 MP4 via MediaCodec + MediaMuxer, and saves directly to the device Gallery (Movies/TrackLab).
+ * High-speed MP4 video exporter using SequentialFrameReader + MediaCodec H.264 Surface encoding.
+ * Supports Dynamic Auto-Framing (Original / 9:16 Reels / 1:1 Square), stabilization, and attached layers.
  */
 object VideoExporter {
 
@@ -46,6 +47,7 @@ object VideoExporter {
         outFrame: Int,
         trackers: List<TrackerInstance>,
         layers: List<AttachedLayer>,
+        framing: FramingSettings,
         applyStabilization: Boolean,
         onProgress: (ExportProgress) -> Unit
     ): Result<VideoExportResult> = withContext(Dispatchers.Default) {
@@ -57,10 +59,7 @@ object VideoExporter {
             val tempFile = File(cacheDir, fileName)
             if (tempFile.exists()) tempFile.delete()
 
-            // Cap export width at 1920 for reliable hardware encoder profile across all Android devices & align to 16px
-            val scale = if (metadata.width > 1920) 1920f / metadata.width.toFloat() else 1f
-            val encW = (((metadata.width * scale).roundToInt()).coerceAtLeast(64) / 16) * 16
-            val encH = (((metadata.height * scale).roundToInt()).coerceAtLeast(64) / 16) * 16
+            val (encW, encH) = computeExportDimensions(metadata.width, metadata.height, framing.aspect)
             val fpsInt = metadata.fps.roundToInt().coerceIn(12, 60)
             val bitRate = (encW * encH * 6).coerceIn(2_500_000, 14_000_000)
 
@@ -118,12 +117,16 @@ object VideoExporter {
                 }
             }
 
+            val maxSrcDecodeW = metadata.width.coerceIn(720, 1920)
+            val seqReader = decoder.openSequentialStream(startF, maxSrcDecodeW)
             val startTimeNs = System.nanoTime()
+
             try {
                 for ((idxOffset, frame) in (startF..endF).withIndex()) {
                     currentCoroutineContext().ensureActive()
 
-                    val bmp = decoder.getFrame(frame, maxDecodeWidth = encW)
+                    val bmp = seqReader?.nextFrame(frame)
+                        ?: decoder.getFrame(frame, maxDecodeWidth = maxSrcDecodeW)
                         ?: throw IllegalStateException("Failed to decode frame $frame")
 
                     val canvas = surface.lockCanvas(null)
@@ -136,10 +139,15 @@ object VideoExporter {
                             frameIndex = frame,
                             trackers = trackers,
                             layers = layers,
+                            framing = framing,
                             applyStabilization = applyStabilization
                         )
                     } finally {
                         surface.unlockCanvasAndPost(canvas)
+                    }
+
+                    if (seqReader != null && decoder.getCachedFrame(frame) !== bmp) {
+                        bmp.recycle()
                     }
 
                     drainEncoder(false)
@@ -151,12 +159,13 @@ object VideoExporter {
                             currentFrame = idxOffset + 1,
                             totalFrames = totalToRender,
                             fps = renderFps,
-                            stageLabel = "Rendering ${encW}x${encH} MP4"
+                            stageLabel = "Rendering ${encW}x${encH} ${framing.aspect.shortLabel}"
                         )
                     )
                 }
                 drainEncoder(true)
             } finally {
+                runCatching { seqReader?.close() }
                 runCatching { encoder.stop() }
                 runCatching { encoder.release() }
                 runCatching { surface.release() }
@@ -166,9 +175,22 @@ object VideoExporter {
                 runCatching { muxer.release() }
             }
 
-            // Save to Gallery via MediaStore.Video (zero storage permission needed on API 29+)
             saveVideoToGallery(context, tempFile, fileName)
         }
+    }
+
+    fun computeExportDimensions(srcW: Int, srcH: Int, aspect: FramingAspect): Pair<Int, Int> {
+        val (rawW, rawH) = when (aspect) {
+            FramingAspect.ORIGINAL -> {
+                val scale = if (srcW > 1920) 1920f / srcW.toFloat() else 1f
+                (srcW * scale).roundToInt() to (srcH * scale).roundToInt()
+            }
+            FramingAspect.VERTICAL_9_16 -> 720 to 1280
+            FramingAspect.SQUARE_1_1 -> 1080 to 1080
+        }
+        val alignedW = ((rawW.coerceAtLeast(64)) / 16) * 16
+        val alignedH = ((rawH.coerceAtLeast(64)) / 16) * 16
+        return alignedW to alignedH
     }
 
     private fun saveVideoToGallery(context: Context, tempFile: File, fileName: String): VideoExportResult {

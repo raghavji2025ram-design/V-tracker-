@@ -12,6 +12,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -27,11 +30,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
@@ -53,10 +58,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,19 +79,22 @@ import com.example.ui.components.SettingsBottomSheet
 import com.example.ui.components.TimelineBar
 import com.example.ui.components.TransportBar
 import com.example.ui.components.VideoViewer
+import com.example.ui.theme.AppleGlassBrushes
 import com.example.ui.theme.EditorColors
 import com.example.ui.theme.EditorMonoStyle
 import com.example.ui.theme.EditorTypography
+import com.example.ui.theme.appleGlassPill
+import com.example.ui.theme.appleGlassSurface
 
 @Composable
 fun MainScreen(viewModel: TrackerViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     var pendingImageLayerId by remember { mutableStateOf<String?>(null) }
     var landscapeInspectorOpen by remember { mutableStateOf(true) }
 
-    // Zero-permission Android Photo Picker for Video import
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -92,7 +103,6 @@ fun MainScreen(viewModel: TrackerViewModel) {
         }
     }
 
-    // Zero-permission Android Photo Picker for Image overlay import
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -103,7 +113,6 @@ fun MainScreen(viewModel: TrackerViewModel) {
         pendingImageLayerId = null
     }
 
-    // Haptic feedback collector
     LaunchedEffect(Unit) {
         viewModel.haptics.collect { cue ->
             when (cue) {
@@ -115,9 +124,12 @@ fun MainScreen(viewModel: TrackerViewModel) {
         }
     }
 
-    // Handle back button when Settings bottom sheet is open
-    BackHandler(enabled = state.showSettingsSheet) {
-        viewModel.setShowSettingsSheet(false)
+    BackHandler(enabled = state.showSettingsSheet || state.isInspectorExpanded) {
+        if (state.showSettingsSheet) {
+            viewModel.setShowSettingsSheet(false)
+        } else if (state.isInspectorExpanded) {
+            viewModel.setInspectorExpanded(false)
+        }
     }
 
     fun launchVideoImport() {
@@ -133,25 +145,46 @@ fun MainScreen(viewModel: TrackerViewModel) {
         context.startActivity(Intent.createChooser(intent, "Share Export"))
     }
 
+    fun copyConfigToClipboard() {
+        val text = viewModel.buildShareableConfigText()
+        clipboard.setText(AnnotatedString(text))
+        viewModel.showBanner("Project config copied to clipboard")
+    }
+
+    fun shareConfigText() {
+        val text = viewModel.buildShareableConfigText()
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "TrackLab Project Config")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share TrackLab Config"))
+    }
+
     val activeTracker = state.trackers.firstOrNull { it.id == state.selectedTrackerId } ?: state.trackers.firstOrNull()
     val isTracking = state.trackingStatus is TrackingStatus.Running
 
+    // Zero-overdraw solid dark canvas backdrop
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(EditorColors.BgPrimary)
+            .background(EditorColors.BgCanvas)
     ) {
         val isLandscape = maxWidth >= 600.dp && maxWidth > maxHeight
 
         if (isLandscape) {
-            // LANDSCAPE PRO LAYOUT: Large Viewer + Bottom Transport/Timeline on left, Slide-in Side Panel on right
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     TopEditorHeader(
                         clipName = state.metadata?.displayName,
                         resolutionInfo = state.metadata?.let { "${it.width}x${it.height} · ${it.fps.toInt()}fps" },
@@ -162,11 +195,9 @@ fun MainScreen(viewModel: TrackerViewModel) {
                         extraTrailing = {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(EditorColors.SurfaceElevated)
-                                    .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
+                                    .appleGlassPill(shape = CircleShape)
                                     .clickable { landscapeInspectorOpen = !landscapeInspectorOpen }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             ) {
                                 Icon(
                                     imageVector = if (landscapeInspectorOpen) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
@@ -178,7 +209,12 @@ fun MainScreen(viewModel: TrackerViewModel) {
                         }
                     )
 
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                    ) {
                         VideoViewer(
                             metadata = state.metadata,
                             currentFrameBitmap = state.currentFrameBitmap,
@@ -187,6 +223,7 @@ fun MainScreen(viewModel: TrackerViewModel) {
                             selectedTrackerId = state.selectedTrackerId,
                             layers = state.layers,
                             settings = state.settings,
+                            framing = state.framing,
                             zoomScale = state.zoomScale,
                             panOffset = state.panOffset,
                             onZoomPanChange = viewModel::updateZoomPan,
@@ -204,7 +241,9 @@ fun MainScreen(viewModel: TrackerViewModel) {
                             onCancelTracking = viewModel::cancelTracking,
                             onResumeTracking = viewModel::resumeAfterLowConfidence,
                             onDismiss = viewModel::dismissTrackingBanner,
-                            modifier = Modifier.align(Alignment.BottomCenter)
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(8.dp)
                         )
                     }
 
@@ -216,6 +255,7 @@ fun MainScreen(viewModel: TrackerViewModel) {
                         hasActiveTracker = activeTracker != null,
                         selectedDirection = state.selectedTrackDirection,
                         onSelectDirection = viewModel::setTrackDirection,
+                        onAutoDetectSubject = viewModel::autoDetectSubject,
                         onJumpStart = viewModel::jumpToStart,
                         onStepBack = { viewModel.stepFrame(-1) },
                         onTogglePlay = viewModel::togglePlayback,
@@ -234,7 +274,8 @@ fun MainScreen(viewModel: TrackerViewModel) {
                         confidenceThreshold = state.settings.confidenceThreshold,
                         onSeekFrame = { viewModel.seekToFrame(it, emitHaptic = true) },
                         onSetInFrame = viewModel::setInFrame,
-                        onSetOutFrame = viewModel::setOutFrame
+                        onSetOutFrame = viewModel::setOutFrame,
+                        onResetTrim = viewModel::resetTrimRange
                     )
                 }
 
@@ -245,15 +286,17 @@ fun MainScreen(viewModel: TrackerViewModel) {
                 ) {
                     Column(
                         modifier = Modifier
-                            .width(310.dp)
-                            .fillMaxHeight()
-                            .background(EditorColors.BgPrimary)
-                            .border(1.dp, EditorColors.BorderHairline)
+                            .width(316.dp)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         InspectorTabBar(
                             selectedTab = state.selectedTab,
-                            onSelectTab = viewModel::selectTab,
-                            applyNavPadding = false
+                            isExpanded = true,
+                            onSelectTab = { tab ->
+                                viewModel.setInspectorExpanded(true)
+                                if (state.selectedTab != tab) viewModel.selectTab(tab)
+                            }
                         )
                         InspectorContentPanel(
                             selectedTab = state.selectedTab,
@@ -265,9 +308,11 @@ fun MainScreen(viewModel: TrackerViewModel) {
                             selectedTrackerId = state.selectedTrackerId,
                             layers = state.layers,
                             selectedLayerId = state.selectedLayerId,
+                            framing = state.framing,
                             settings = state.settings,
                             exportStatus = state.exportStatus,
                             onAddTracker = viewModel::addTracker,
+                            onAutoDetectSubject = viewModel::autoDetectSubject,
                             onSelectTracker = viewModel::selectTracker,
                             onDeleteTracker = viewModel::deleteTracker,
                             onToggleTrackerEnabled = viewModel::toggleTrackerEnabled,
@@ -286,22 +331,30 @@ fun MainScreen(viewModel: TrackerViewModel) {
                             onDeleteLayer = viewModel::deleteLayer,
                             onChangeSmoothing = viewModel::changeSmoothing,
                             onTogglePreviewStabilized = viewModel::togglePreviewStabilized,
+                            onSetFramingAspect = viewModel::setFramingAspect,
+                            onUpdateFraming = viewModel::updateFraming,
+                            onResetFraming = viewModel::resetFraming,
                             onExportVideo = viewModel::exportRenderedVideo,
                             onCancelExport = viewModel::cancelExport,
                             onExportJson = viewModel::exportTrackingJson,
                             onExportCsv = viewModel::exportTrackingCsv,
                             onShareLastExport = ::shareFile,
+                            onCopyConfig = ::copyConfigToClipboard,
+                            onShareConfig = ::shareConfigText,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
         } else {
-            // PORTRAIT PRO LAYOUT: Header -> Viewer -> Transport -> Timeline -> Inspector -> Bottom Tab Bar
+            // PORTRAIT APPLE LIQUID GLASS LAYOUT
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TopEditorHeader(
                     clipName = state.metadata?.displayName,
@@ -312,7 +365,12 @@ fun MainScreen(viewModel: TrackerViewModel) {
                     onSettingsClick = { viewModel.setShowSettingsSheet(true) }
                 )
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                ) {
                     VideoViewer(
                         metadata = state.metadata,
                         currentFrameBitmap = state.currentFrameBitmap,
@@ -321,6 +379,7 @@ fun MainScreen(viewModel: TrackerViewModel) {
                         selectedTrackerId = state.selectedTrackerId,
                         layers = state.layers,
                         settings = state.settings,
+                        framing = state.framing,
                         zoomScale = state.zoomScale,
                         panOffset = state.panOffset,
                         onZoomPanChange = viewModel::updateZoomPan,
@@ -338,7 +397,9 @@ fun MainScreen(viewModel: TrackerViewModel) {
                         onCancelTracking = viewModel::cancelTracking,
                         onResumeTracking = viewModel::resumeAfterLowConfidence,
                         onDismiss = viewModel::dismissTrackingBanner,
-                        modifier = Modifier.align(Alignment.BottomCenter)
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(8.dp)
                     )
                 }
 
@@ -350,6 +411,7 @@ fun MainScreen(viewModel: TrackerViewModel) {
                     hasActiveTracker = activeTracker != null,
                     selectedDirection = state.selectedTrackDirection,
                     onSelectDirection = viewModel::setTrackDirection,
+                    onAutoDetectSubject = viewModel::autoDetectSubject,
                     onJumpStart = viewModel::jumpToStart,
                     onStepBack = { viewModel.stepFrame(-1) },
                     onTogglePlay = viewModel::togglePlayback,
@@ -368,52 +430,73 @@ fun MainScreen(viewModel: TrackerViewModel) {
                     confidenceThreshold = state.settings.confidenceThreshold,
                     onSeekFrame = { viewModel.seekToFrame(it, emitHaptic = true) },
                     onSetInFrame = viewModel::setInFrame,
-                    onSetOutFrame = viewModel::setOutFrame
+                    onSetOutFrame = viewModel::setOutFrame,
+                    onResetTrim = viewModel::resetTrimRange
                 )
 
-                InspectorContentPanel(
-                    selectedTab = state.selectedTab,
-                    metadata = state.metadata,
-                    currentFrame = state.currentFrame,
-                    inFrame = state.inFrame,
-                    outFrame = state.outFrame,
-                    trackers = state.trackers,
-                    selectedTrackerId = state.selectedTrackerId,
-                    layers = state.layers,
-                    selectedLayerId = state.selectedLayerId,
-                    settings = state.settings,
-                    exportStatus = state.exportStatus,
-                    onAddTracker = viewModel::addTracker,
-                    onSelectTracker = viewModel::selectTracker,
-                    onDeleteTracker = viewModel::deleteTracker,
-                    onToggleTrackerEnabled = viewModel::toggleTrackerEnabled,
-                    onChangeTrackerMode = viewModel::changeTrackerMode,
-                    onResizeTrackerBoxes = viewModel::resizeTrackerBoxes,
-                    onClearTrackerPath = viewModel::clearTrackerPath,
-                    onJumpNextRedFrame = viewModel::jumpToNextRedFrame,
-                    onRecenterTracker = viewModel::recenterTracker,
-                    onAddLayer = viewModel::addLayer,
-                    onPickImageForLayer = { lid ->
-                        pendingImageLayerId = lid
-                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    onSelectLayer = viewModel::selectLayer,
-                    onUpdateLayer = viewModel::updateLayer,
-                    onDeleteLayer = viewModel::deleteLayer,
-                    onChangeSmoothing = viewModel::changeSmoothing,
-                    onTogglePreviewStabilized = viewModel::togglePreviewStabilized,
-                    onExportVideo = viewModel::exportRenderedVideo,
-                    onCancelExport = viewModel::cancelExport,
-                    onExportJson = viewModel::exportTrackingJson,
-                    onExportCsv = viewModel::exportTrackingCsv,
-                    onShareLastExport = ::shareFile,
-                    modifier = Modifier.height(185.dp)
-                )
+                AnimatedVisibility(
+                    visible = state.isInspectorExpanded,
+                    enter = expandVertically(
+                        animationSpec = tween(140),
+                        expandFrom = Alignment.Bottom
+                    ),
+                    exit = shrinkVertically(
+                        animationSpec = tween(120),
+                        shrinkTowards = Alignment.Bottom
+                    )
+                ) {
+                    InspectorContentPanel(
+                        selectedTab = state.selectedTab,
+                        metadata = state.metadata,
+                        currentFrame = state.currentFrame,
+                        inFrame = state.inFrame,
+                        outFrame = state.outFrame,
+                        trackers = state.trackers,
+                        selectedTrackerId = state.selectedTrackerId,
+                        layers = state.layers,
+                        selectedLayerId = state.selectedLayerId,
+                        framing = state.framing,
+                        settings = state.settings,
+                        exportStatus = state.exportStatus,
+                        onCollapsePanel = { viewModel.setInspectorExpanded(false) },
+                        onAddTracker = viewModel::addTracker,
+                        onAutoDetectSubject = viewModel::autoDetectSubject,
+                        onSelectTracker = viewModel::selectTracker,
+                        onDeleteTracker = viewModel::deleteTracker,
+                        onToggleTrackerEnabled = viewModel::toggleTrackerEnabled,
+                        onChangeTrackerMode = viewModel::changeTrackerMode,
+                        onResizeTrackerBoxes = viewModel::resizeTrackerBoxes,
+                        onClearTrackerPath = viewModel::clearTrackerPath,
+                        onJumpNextRedFrame = viewModel::jumpToNextRedFrame,
+                        onRecenterTracker = viewModel::recenterTracker,
+                        onAddLayer = viewModel::addLayer,
+                        onPickImageForLayer = { lid ->
+                            pendingImageLayerId = lid
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onSelectLayer = viewModel::selectLayer,
+                        onUpdateLayer = viewModel::updateLayer,
+                        onDeleteLayer = viewModel::deleteLayer,
+                        onChangeSmoothing = viewModel::changeSmoothing,
+                        onTogglePreviewStabilized = viewModel::togglePreviewStabilized,
+                        onSetFramingAspect = viewModel::setFramingAspect,
+                        onUpdateFraming = viewModel::updateFraming,
+                        onResetFraming = viewModel::resetFraming,
+                        onExportVideo = viewModel::exportRenderedVideo,
+                        onCancelExport = viewModel::cancelExport,
+                        onExportJson = viewModel::exportTrackingJson,
+                        onExportCsv = viewModel::exportTrackingCsv,
+                        onShareLastExport = ::shareFile,
+                        onCopyConfig = ::copyConfigToClipboard,
+                        onShareConfig = ::shareConfigText,
+                        modifier = Modifier.heightIn(max = 235.dp)
+                    )
+                }
 
                 InspectorTabBar(
                     selectedTab = state.selectedTab,
-                    onSelectTab = viewModel::selectTab,
-                    applyNavPadding = true
+                    isExpanded = state.isInspectorExpanded,
+                    onSelectTab = viewModel::selectTab
                 )
             }
         }
@@ -441,10 +524,9 @@ private fun TopEditorHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .background(EditorColors.SurfacePanel)
-            .border(1.dp, EditorColors.BorderHairline)
-            .padding(horizontal = 10.dp),
+            .height(44.dp)
+            .appleGlassSurface(shape = CircleShape)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -470,12 +552,11 @@ private fun TopEditorHeader(
                 if (resolutionInfo != null) {
                     Text(
                         text = resolutionInfo,
-                        style = EditorMonoStyle.copy(fontSize = 9.5.sp),
+                        style = EditorMonoStyle.copy(fontSize = 9.sp),
                         color = EditorColors.TextSecondary,
                         modifier = Modifier
-                            .background(EditorColors.SurfaceElevated, RoundedCornerShape(2.dp))
-                            .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                            .appleGlassPill(shape = CircleShape)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -488,11 +569,9 @@ private fun TopEditorHeader(
             if (isZoomed) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(EditorColors.SurfaceElevated)
-                        .border(1.dp, EditorColors.Amber, RoundedCornerShape(2.dp))
+                        .appleGlassPill(shape = CircleShape, highlighted = true)
                         .clickable(onClick = onResetZoom)
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                         .testTag("reset_zoom_button")
                 ) {
                     Icon(
@@ -506,11 +585,9 @@ private fun TopEditorHeader(
 
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(EditorColors.SurfaceElevated)
-                    .border(1.dp, EditorColors.BorderStrong, RoundedCornerShape(2.dp))
+                    .appleGlassPill(shape = CircleShape)
                     .clickable(onClick = onImportClick)
-                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
                     .testTag("header_import_button")
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -527,11 +604,9 @@ private fun TopEditorHeader(
 
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(EditorColors.SurfaceElevated)
-                    .border(1.dp, EditorColors.BorderStrong, RoundedCornerShape(2.dp))
+                    .appleGlassPill(shape = CircleShape)
                     .clickable(onClick = onSettingsClick)
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
                     .testTag("settings_button")
             ) {
                 Icon(
@@ -561,9 +636,8 @@ private fun TrackingOverlayBanner(
         Row(
             modifier = modifier
                 .fillMaxWidth()
-                .background(EditorColors.SurfacePanel.copy(alpha = 0.94f))
-                .border(1.dp, EditorColors.BorderHairline)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .appleGlassSurface(shape = RoundedCornerShape(22.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -579,10 +653,9 @@ private fun TrackingOverlayBanner(
             Column(
                 modifier = modifier
                     .fillMaxWidth()
-                    .background(EditorColors.BgCanvas.copy(alpha = 0.94f))
-                    .border(1.dp, EditorColors.Amber)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .appleGlassSurface(shape = RoundedCornerShape(22.dp), borderBrush = AppleGlassBrushes.amberRim)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -605,9 +678,10 @@ private fun TrackingOverlayBanner(
                         style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                         color = EditorColors.ConfidenceLow,
                         modifier = Modifier
-                            .border(1.dp, EditorColors.ConfidenceLow, RoundedCornerShape(2.dp))
+                            .clip(CircleShape)
+                            .border(1.dp, EditorColors.ConfidenceLow, CircleShape)
                             .clickable(onClick = onCancelTracking)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
                             .testTag("tracking_cancel_banner")
                     )
                 }
@@ -615,7 +689,10 @@ private fun TrackingOverlayBanner(
                     progress = { (p.processedCount.toFloat() / p.totalToProcess.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     color = EditorColors.Amber,
                     trackColor = EditorColors.SurfaceElevated,
-                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape)
                 )
             }
         }
@@ -624,9 +701,9 @@ private fun TrackingOverlayBanner(
             Row(
                 modifier = modifier
                     .fillMaxWidth()
-                    .background(EditorColors.BgCanvas.copy(alpha = 0.96f))
-                    .border(1.dp, EditorColors.ConfidenceLow)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .appleGlassSurface(shape = RoundedCornerShape(22.dp))
+                    .border(1.dp, EditorColors.ConfidenceLow, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -642,15 +719,16 @@ private fun TrackingOverlayBanner(
                         color = EditorColors.TextSecondary
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "RESUME",
                         style = EditorMonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                         color = EditorColors.AmberTextOn,
                         modifier = Modifier
-                            .background(EditorColors.Amber, RoundedCornerShape(2.dp))
+                            .clip(CircleShape)
+                            .background(EditorColors.Amber, CircleShape)
                             .clickable(onClick = onResumeTracking)
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
                             .testTag("resume_tracking_button")
                     )
                     Icon(
@@ -669,9 +747,10 @@ private fun TrackingOverlayBanner(
             Row(
                 modifier = modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
                     .background(EditorColors.AlertRedBg)
-                    .border(1.dp, EditorColors.ConfidenceLow)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .border(1.dp, EditorColors.ConfidenceLow, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -685,14 +764,13 @@ private fun TrackingOverlayBanner(
                 Row(
                     modifier = modifier
                         .fillMaxWidth()
-                        .background(EditorColors.SurfacePanel.copy(alpha = 0.92f))
-                        .border(1.dp, EditorColors.BorderHairline)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .appleGlassPill(shape = CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(statusBannerMessage, style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary, modifier = Modifier.weight(1f))
-                    Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = EditorColors.TextMuted, modifier = Modifier.size(15.dp).clickable(onClick = onDismiss))
+                    Text(statusBannerMessage, style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = EditorColors.TextSecondary, modifier = Modifier.size(15.dp).clickable(onClick = onDismiss))
                 }
             }
         }

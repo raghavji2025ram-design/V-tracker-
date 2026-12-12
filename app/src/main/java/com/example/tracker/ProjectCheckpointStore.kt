@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import com.example.models.AttachedLayer
 import com.example.models.EngineSettings
+import com.example.models.FramingAspect
+import com.example.models.FramingSettings
 import com.example.models.KeyframeData
 import com.example.models.LayerType
 import com.example.models.PlanarCorners
@@ -16,8 +18,8 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Persists tracking progress, keyframes, layers, and in/out points locally in app filesDir
- * so if the app goes to background mid-track or process is stopped, work can be resumed seamlessly.
+ * Persists tracking progress, keyframes, layers, framing settings, and trim points locally
+ * so work resumes seamlessly across backgrounding.
  */
 class ProjectCheckpointStore(private val context: Context) {
 
@@ -29,7 +31,8 @@ class ProjectCheckpointStore(private val context: Context) {
         val selectedTrackerId: String?,
         val trackers: List<TrackerInstance>,
         val layers: List<AttachedLayer>,
-        val settings: EngineSettings
+        val settings: EngineSettings,
+        val framing: FramingSettings
     )
 
     private val sessionFile: File
@@ -47,7 +50,8 @@ class ProjectCheckpointStore(private val context: Context) {
         selectedTrackerId: String?,
         trackers: List<TrackerInstance>,
         layers: List<AttachedLayer>,
-        settings: EngineSettings
+        settings: EngineSettings,
+        framing: FramingSettings = FramingSettings()
     ) {
         runCatching {
             val root = JSONObject().apply {
@@ -65,6 +69,17 @@ class ProjectCheckpointStore(private val context: Context) {
                     put("showSearchBoxes", settings.showSearchBoxes)
                     put("showHudMetrics", settings.showHudMetrics)
                     put("previewStabilized", settings.previewStabilized)
+                })
+                put("framing", JSONObject().apply {
+                    put("aspect", framing.aspect.name)
+                    put("zoom", framing.zoom.toDouble())
+                    put("panOffsetX", framing.panOffsetX.toDouble())
+                    put("panOffsetY", framing.panOffsetY.toDouble())
+                    put("autoFrameFollow", framing.autoFrameFollow)
+                    put("autoFrameDamping", framing.autoFrameDamping.toDouble())
+                    put("autoFrameHeadroomY", framing.autoFrameHeadroomY.toDouble())
+                    put("stabilizeStrength", framing.stabilizeStrength.toDouble())
+                    put("stabilizeAutoZoom", framing.stabilizeAutoZoom)
                 })
                 put("trackers", JSONArray().apply {
                     trackers.forEach { t ->
@@ -156,6 +171,22 @@ class ProjectCheckpointStore(private val context: Context) {
                 )
             } else EngineSettings()
 
+            val fObj = root.optJSONObject("framing")
+            val framing = if (fObj != null) {
+                FramingSettings(
+                    aspect = runCatching { FramingAspect.valueOf(fObj.optString("aspect", "ORIGINAL")) }
+                        .getOrDefault(FramingAspect.ORIGINAL),
+                    zoom = fObj.optDouble("zoom", 1.0).toFloat(),
+                    panOffsetX = fObj.optDouble("panOffsetX", 0.0).toFloat(),
+                    panOffsetY = fObj.optDouble("panOffsetY", 0.0).toFloat(),
+                    autoFrameFollow = fObj.optBoolean("autoFrameFollow", false),
+                    autoFrameDamping = fObj.optDouble("autoFrameDamping", 0.65).toFloat(),
+                    autoFrameHeadroomY = fObj.optDouble("autoFrameHeadroomY", -0.04).toFloat(),
+                    stabilizeStrength = fObj.optDouble("stabilizeStrength", 0.85).toFloat(),
+                    stabilizeAutoZoom = fObj.optBoolean("stabilizeAutoZoom", true)
+                )
+            } else FramingSettings()
+
             val trackers = mutableListOf<TrackerInstance>()
             val tArr = root.optJSONArray("trackers") ?: JSONArray()
             for (i in 0 until tArr.length()) {
@@ -193,11 +224,11 @@ class ProjectCheckpointStore(private val context: Context) {
                     mode = runCatching { TrackingMode.valueOf(tObj.getString("mode")) }
                         .getOrDefault(TrackingMode.POSITION),
                     anchorFrame = tObj.optInt("anchorFrame", 0),
-                    patternRadiusNorm = tObj.optDouble("patternRadiusNorm", 0.045).toFloat(),
-                    searchRadiusNorm = tObj.optDouble("searchRadiusNorm", 0.12).toFloat(),
+                    patternRadiusNorm = tObj.optDouble("patternRadiusNorm", 0.05).toFloat(),
+                    searchRadiusNorm = tObj.optDouble("searchRadiusNorm", 0.13).toFloat(),
                     smoothingMethod = runCatching { SmoothingMethod.valueOf(tObj.getString("smoothingMethod")) }
                         .getOrDefault(SmoothingMethod.KALMAN),
-                    smoothingStrength = tObj.optDouble("smoothingStrength", 0.35).toFloat(),
+                    smoothingStrength = tObj.optDouble("smoothingStrength", 0.40).toFloat(),
                     keyframes = kfMap,
                     isEnabled = tObj.optBoolean("isEnabled", true)
                 )
@@ -243,13 +274,10 @@ class ProjectCheckpointStore(private val context: Context) {
                 selectedTrackerId = root.optString("selectedTrackerId", "").ifBlank { null },
                 trackers = trackers,
                 layers = layers,
-                settings = settings
+                settings = settings,
+                framing = framing
             )
         }.getOrNull()
-    }
-
-    fun clearSession() {
-        runCatching { sessionFile.delete() }
     }
 
     private fun colorToArgb(c: Color): Int {

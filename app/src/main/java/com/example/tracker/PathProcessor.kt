@@ -210,20 +210,40 @@ object PathProcessor {
 
     /**
      * Forward-backward Constant-Velocity Kalman filter (zero-phase lag).
-     * Low-confidence measurements receive higher measurement variance R so jitter is suppressed.
+     * Uses primitive FloatArrays with zero intermediate List allocations.
      */
     private fun smoothKalmanBidirectional(frames: List<KeyframeData>, strength: Float): List<KeyframeData> {
-        val fwdX = run1DKalman(frames.map { it.x }, frames.map { it.confidence }, frames.map { it.isManualKeyframe }, strength)
-        val bwdX = run1DKalman(frames.reversed().map { it.x }, frames.reversed().map { it.confidence }, frames.reversed().map { it.isManualKeyframe }, strength).reversed()
+        val n = frames.size
+        val xs = FloatArray(n)
+        val ys = FloatArray(n)
+        val scales = FloatArray(n)
+        val rots = FloatArray(n)
+        val confs = FloatArray(n)
+        val manuals = BooleanArray(n)
 
-        val fwdY = run1DKalman(frames.map { it.y }, frames.map { it.confidence }, frames.map { it.isManualKeyframe }, strength)
-        val bwdY = run1DKalman(frames.reversed().map { it.y }, frames.reversed().map { it.confidence }, frames.reversed().map { it.isManualKeyframe }, strength).reversed()
+        for (i in 0 until n) {
+            val kf = frames[i]
+            xs[i] = kf.x
+            ys[i] = kf.y
+            scales[i] = kf.scale
+            rots[i] = kf.rotationDeg
+            confs[i] = kf.confidence
+            manuals[i] = kf.isManualKeyframe
+        }
 
-        val fwdS = run1DKalman(frames.map { it.scale }, frames.map { it.confidence }, frames.map { it.isManualKeyframe }, strength)
-        val bwdS = run1DKalman(frames.reversed().map { it.scale }, frames.reversed().map { it.confidence }, frames.reversed().map { it.isManualKeyframe }, strength).reversed()
+        val fwdX = FloatArray(n); val bwdX = FloatArray(n)
+        val fwdY = FloatArray(n); val bwdY = FloatArray(n)
+        val fwdS = FloatArray(n); val bwdS = FloatArray(n)
+        val fwdR = FloatArray(n); val bwdR = FloatArray(n)
 
-        val fwdR = run1DKalman(frames.map { it.rotationDeg }, frames.map { it.confidence }, frames.map { it.isManualKeyframe }, strength)
-        val bwdR = run1DKalman(frames.reversed().map { it.rotationDeg }, frames.reversed().map { it.confidence }, frames.reversed().map { it.isManualKeyframe }, strength).reversed()
+        run1DKalman(xs, confs, manuals, strength, reverse = false, out = fwdX)
+        run1DKalman(xs, confs, manuals, strength, reverse = true, out = bwdX)
+        run1DKalman(ys, confs, manuals, strength, reverse = false, out = fwdY)
+        run1DKalman(ys, confs, manuals, strength, reverse = true, out = bwdY)
+        run1DKalman(scales, confs, manuals, strength, reverse = false, out = fwdS)
+        run1DKalman(scales, confs, manuals, strength, reverse = true, out = bwdS)
+        run1DKalman(rots, confs, manuals, strength, reverse = false, out = fwdR)
+        run1DKalman(rots, confs, manuals, strength, reverse = true, out = bwdR)
 
         return frames.mapIndexed { i, kf ->
             if (kf.isManualKeyframe) {
@@ -251,34 +271,35 @@ object PathProcessor {
     }
 
     private fun run1DKalman(
-        values: List<Float>,
-        confidences: List<Float>,
-        manualFlags: List<Boolean>,
-        strength: Float
-    ): List<Float> {
-        if (values.isEmpty()) return emptyList()
-        val out = FloatArray(values.size)
+        values: FloatArray,
+        confidences: FloatArray,
+        manualFlags: BooleanArray,
+        strength: Float,
+        reverse: Boolean,
+        out: FloatArray
+    ) {
+        val n = values.size
+        if (n == 0) return
 
-        // State: [pos, vel]
-        var x = values[0]
+        val firstIdx = if (reverse) n - 1 else 0
+        var x = values[firstIdx]
         var v = 0f
         var p00 = 1e-3f
         var p01 = 0f
         var p11 = 1e-3f
 
-        // Process noise Q vs Measurement noise R
-        val qPos = 1e-5f * (1.2f - strength.coerceIn(0f, 0.98f))
-        val qVel = 5e-5f * (1.2f - strength.coerceIn(0f, 0.98f))
+        val clampedStrength = strength.coerceIn(0f, 0.98f)
+        val qPos = 1e-5f * (1.2f - clampedStrength)
+        val qVel = 5e-5f * (1.2f - clampedStrength)
         val baseR = 5e-5f + strength * strength * 0.008f
 
-        for (i in values.indices) {
-            // Predict
+        for (step in 0 until n) {
+            val i = if (reverse) n - 1 - step else step
             val xPred = x + v
             val p00Pred = p00 + 2f * p01 + p11 + qPos
             val p01Pred = p01 + p11
             val p11Pred = p11 + qVel
 
-            // Update
             val conf = confidences[i].coerceIn(0.15f, 1f)
             val r = if (manualFlags[i]) 1e-7f else baseR / (conf * conf)
             val s = p00Pred + r
@@ -295,6 +316,5 @@ object PathProcessor {
 
             out[i] = x
         }
-        return out.toList()
     }
 }

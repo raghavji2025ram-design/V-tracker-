@@ -7,6 +7,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.models.AttachedLayer
+import com.example.models.EngineSettings
+import com.example.models.FramingSettings
 import com.example.models.TrackerInstance
 import com.example.models.VideoMetadata
 import com.example.models.formatTimecode
@@ -20,7 +23,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Exports full tracking telemetry (raw + smoothed + confidence + planar corners) as JSON or CSV.
+ * Exports full tracking telemetry (raw + smoothed + confidence + planar corners) as JSON or CSV,
+ * and builds shareable config/summary text for clipboard copy or sharing.
  */
 object DataExporter {
 
@@ -29,6 +33,38 @@ object DataExporter {
         val displayLocation: String,
         val mimeType: String
     )
+
+    fun buildShareableConfigText(
+        metadata: VideoMetadata?,
+        trackers: List<TrackerInstance>,
+        layers: List<AttachedLayer>,
+        framing: FramingSettings,
+        settings: EngineSettings,
+        inFrame: Int,
+        outFrame: Int
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("TrackLab Project Config")
+        if (metadata != null) {
+            sb.appendLine("Clip: ${metadata.displayName} (${metadata.width}x${metadata.height} @ ${String.format(Locale.US, "%.1f", metadata.fps)}fps)")
+            sb.appendLine("Trim Range: F ${inFrame + 1}..${outFrame + 1} (${(outFrame - inFrame + 1).coerceAtLeast(1)} frames)")
+        }
+        sb.appendLine(
+            "Framing: ${framing.aspect.label} | Zoom ${String.format(Locale.US, "%.2fx", framing.zoom)} | Auto-Follow: ${if (framing.autoFrameFollow) "ON" else "OFF"} | Stab Strength: ${(framing.stabilizeStrength * 100).toInt()}%"
+        )
+        sb.appendLine(
+            "Engine: Auto-Update=${if (settings.autoUpdateIntervalFrames == 0) "Off" else "${settings.autoUpdateIntervalFrames}F"} | Conf Threshold=${(settings.confidenceThreshold * 100).toInt()}% | Pyramid=${settings.downscaleWidth}px"
+        )
+        trackers.forEach { t ->
+            sb.appendLine(
+                "- Tracker ${t.name}: mode=${t.mode.shortLabel}, smooth=${t.smoothingMethod.label} (${(t.smoothingStrength * 100).toInt()}%), keyframes=${t.keyframes.size}"
+            )
+        }
+        layers.filter { it.isVisible }.forEach { l ->
+            sb.appendLine("- Layer ${l.name} (${l.type.label}): scale=${String.format(Locale.US, "%.2f", l.scale)}, opacity=${(l.opacity * 100).toInt()}%")
+        }
+        return sb.toString().trim()
+    }
 
     suspend fun exportJson(
         context: Context,

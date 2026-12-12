@@ -11,10 +11,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.export.DataExporter
+import com.example.export.LayerRenderer
 import com.example.export.VideoExporter
 import com.example.models.AttachedLayer
 import com.example.models.EngineSettings
 import com.example.models.ExportStatus
+import com.example.models.FramingAspect
+import com.example.models.FramingSettings
 import com.example.models.InspectorTab
 import com.example.models.KeyframeData
 import com.example.models.LayerType
@@ -31,6 +34,7 @@ import com.example.tracker.CalibrationClipGenerator
 import com.example.tracker.OpticalFlowTracker
 import com.example.tracker.PathProcessor
 import com.example.tracker.ProjectCheckpointStore
+import com.example.tracker.SubjectDetector
 import com.example.tracker.VideoFrameDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,8 +50,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 enum class HapticCue {
     FRAME_STEP,
@@ -70,6 +74,8 @@ data class EditorUiState(
     val layers: List<AttachedLayer> = emptyList(),
     val selectedLayerId: String? = null,
     val selectedTab: InspectorTab = InspectorTab.TRACKER,
+    val isInspectorExpanded: Boolean = false,
+    val framing: FramingSettings = FramingSettings(),
     val settings: EngineSettings = EngineSettings(),
     val trackingStatus: TrackingStatus = TrackingStatus.Idle,
     val exportStatus: ExportStatus = ExportStatus.Idle,
@@ -95,6 +101,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     private var trackingJob: Job? = null
     private var exportJob: Job? = null
     private var frameLoadJob: Job? = null
+    @Volatile private var pendingScrubFrame: Int = -1
 
     init {
         restoreLastSessionIfAvailable()
@@ -110,7 +117,6 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 val safeOut = saved.outFrame.coerceIn(safeIn, meta.totalFrames - 1)
                 val bmp = decoder.getFrame(safeFrame)
 
-                // Reload any persisted image layer bitmaps
                 val hydratedLayers = saved.layers.map { l ->
                     if (l.type == LayerType.IMAGE && l.imageUri != null) {
                         l.copy(imageBitmap = loadScaledBitmapFromUri(l.imageUri))
@@ -128,6 +134,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                         selectedTrackerId = saved.selectedTrackerId ?: saved.trackers.firstOrNull()?.id,
                         layers = hydratedLayers,
                         selectedLayerId = hydratedLayers.firstOrNull()?.id,
+                        framing = saved.framing,
                         settings = saved.settings,
                         statusBannerMessage = "Session restored (${saved.trackers.sumOf { t -> t.keyframes.size }} keyframes)"
                     )
@@ -148,7 +155,8 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 selectedTrackerId = state.selectedTrackerId,
                 trackers = state.trackers,
                 layers = state.layers,
-                settings = state.settings
+                settings = state.settings,
+                framing = state.framing
             )
         }
     }
@@ -181,6 +189,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                             selectedTrackerId = initialTracker.id,
                             layers = emptyList(),
                             selectedLayerId = null,
+                            framing = FramingSettings(),
                             trackingStatus = TrackingStatus.Idle,
                             zoomScale = 1f,
                             panOffset = Offset.Zero,
@@ -241,13 +250,28 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 currentFrameBitmap = cached ?: it.currentFrameBitmap
             )
         }
+        if (cached != null) {
+            pendingScrubFrame = -1
+            return
+        }
 
-        frameLoadJob?.cancel()
+        // Conflate rapid scrub targets so only the latest finger position decodes (zero mutex backlog)
+        pendingScrubFrame = clamped
+        if (frameLoadJob?.isActive == true) return
+
         frameLoadJob = viewModelScope.launch {
-            val bmp = decoder.getFrame(clamped)
-            if (bmp != null) {
-                _uiState.update { s ->
-                    if (s.currentFrame == clamped) s.copy(currentFrameBitmap = bmp) else s
+            while (true) {
+                val target = pendingScrubFrame
+                if (target < 0) break
+                pendingScrubFrame = -1
+
+                val bmp = decoder.getFrame(target, maxDecodeWidth = 960)
+                if (bmp != null) {
+                    _uiState.update { s ->
+                        if (s.currentFrame == target || pendingScrubFrame < 0) {
+                            s.copy(currentFrameBitmap = bmp)
+                        } else s
+                    }
                 }
             }
         }
@@ -284,19 +308,42 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         playbackJob?.cancel()
         _uiState.update { it.copy(isPlaying = true) }
 
-        playbackJob = viewModelScope.launch {
-            val frameDelayMs = (1000f / meta.fps.coerceIn(12f, 60f)).toLong().coerceAtLeast(16L)
-            while (isActive) {
-                val state = _uiState.value
-                val next = if (state.currentFrame >= state.outFrame) state.inFrame else state.currentFrame + 1
-                val bmp = decoder.getFrame(next)
-                _uiState.update {
-                    it.copy(
-                        currentFrame = next,
-                        currentFrameBitmap = bmp ?: it.currentFrameBitmap
-                    )
+        playbackJob = viewModelScope.launch(Dispatchers.IO) {
+            val frameIntervalNs = (1_000_000_000.0 / meta.fps.coerceIn(12f, 60f)).toLong().coerceAtLeast(16_000_000L)
+            var seqReader = decoder.openSequentialStream(_uiState.value.currentFrame, maxDecodeWidth = 960)
+            var lastStreamFrame = _uiState.value.currentFrame - 1
+            try {
+                while (isActive) {
+                    val frameStartNs = System.nanoTime()
+                    val state = _uiState.value
+                    val wrapped = state.currentFrame >= state.outFrame
+                    val next = if (wrapped) state.inFrame else state.currentFrame + 1
+
+                    if (wrapped || next < lastStreamFrame) {
+                        runCatching { seqReader?.close() }
+                        seqReader = decoder.openSequentialStream(next, maxDecodeWidth = 960)
+                    }
+
+                    val bmp = decoder.getCachedFrame(next)
+                        ?: seqReader?.nextFrame(next)?.also { decoder.cacheFrame(next, it) }
+                        ?: decoder.getFrame(next, maxDecodeWidth = 960)
+
+                    lastStreamFrame = next
+                    _uiState.update {
+                        it.copy(
+                            currentFrame = next,
+                            currentFrameBitmap = bmp ?: it.currentFrameBitmap
+                        )
+                    }
+
+                    val elapsedNs = System.nanoTime() - frameStartNs
+                    val remainMs = (frameIntervalNs - elapsedNs) / 1_000_000L
+                    if (remainMs > 1L) {
+                        delay(remainMs)
+                    }
                 }
-                delay(frameDelayMs)
+            } finally {
+                runCatching { seqReader?.close() }
             }
         }
     }
@@ -325,12 +372,118 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(outFrame = clamped) }
     }
 
+    fun resetTrimRange() {
+        val meta = _uiState.value.metadata ?: return
+        _haptics.tryEmit(HapticCue.MARKER_SET)
+        _uiState.update {
+            it.copy(
+                inFrame = 0,
+                outFrame = (meta.totalFrames - 1).coerceAtLeast(0),
+                statusBannerMessage = "Trim reset to full clip"
+            )
+        }
+    }
+
     fun updateZoomPan(zoom: Float, pan: Offset) {
         _uiState.update { it.copy(zoomScale = zoom, panOffset = pan) }
     }
 
     fun resetZoomPan() {
         _uiState.update { it.copy(zoomScale = 1f, panOffset = Offset.Zero) }
+    }
+
+    // --- Inspector Panel & Framing Controls ---
+
+    fun selectTab(tab: InspectorTab) {
+        _uiState.update { state ->
+            if (!state.isInspectorExpanded) {
+                state.copy(selectedTab = tab, isInspectorExpanded = true)
+            } else if (state.selectedTab == tab) {
+                state.copy(isInspectorExpanded = false)
+            } else {
+                state.copy(selectedTab = tab)
+            }
+        }
+    }
+
+    fun setInspectorExpanded(expanded: Boolean) {
+        _uiState.update { it.copy(isInspectorExpanded = expanded) }
+    }
+
+    fun toggleInspectorExpanded() {
+        _uiState.update { it.copy(isInspectorExpanded = !it.isInspectorExpanded) }
+    }
+
+    fun setFramingAspect(aspect: FramingAspect) {
+        _uiState.update {
+            it.copy(
+                framing = it.framing.copy(aspect = aspect),
+                zoomScale = 1f,
+                panOffset = Offset.Zero
+            )
+        }
+        saveCheckpoint()
+    }
+
+    fun updateFraming(transform: (FramingSettings) -> FramingSettings) {
+        _uiState.update { it.copy(framing = transform(it.framing)) }
+    }
+
+    fun resetFraming() {
+        _uiState.update {
+            it.copy(
+                framing = FramingSettings(),
+                zoomScale = 1f,
+                panOffset = Offset.Zero,
+                statusBannerMessage = "Framing reset"
+            )
+        }
+        saveCheckpoint()
+    }
+
+    fun autoDetectSubject() {
+        val state = _uiState.value
+        val bmp = state.currentFrameBitmap ?: return
+        val frame = state.currentFrame
+        viewModelScope.launch {
+            val detected = withContext(Dispatchers.Default) {
+                SubjectDetector.detectPrimarySubject(bmp)
+            }
+            val activeId = state.selectedTrackerId ?: state.trackers.firstOrNull()?.id
+            if (activeId == null) {
+                val t = createDefaultTracker(0, frame, detected.xNorm, detected.yNorm).copy(
+                    patternRadiusNorm = detected.suggestedRadiusNorm,
+                    searchRadiusNorm = max(detected.suggestedRadiusNorm * 2.5f, detected.suggestedRadiusNorm + 0.05f)
+                )
+                _uiState.update {
+                    it.copy(
+                        trackers = listOf(t),
+                        selectedTrackerId = t.id,
+                        statusBannerMessage = "${detected.label} — ready to track"
+                    )
+                }
+            } else {
+                updateTracker(activeId) { t ->
+                    val updatedKfs = PathProcessor.applyManualCorrectionAndReinterpolate(
+                        keyframes = t.keyframes,
+                        editedFrame = frame,
+                        newX = detected.xNorm,
+                        newY = detected.yNorm,
+                        newPlanarCorners = null
+                    )
+                    PathProcessor.applySmoothing(
+                        t.copy(
+                            patternRadiusNorm = detected.suggestedRadiusNorm,
+                            searchRadiusNorm = max(detected.suggestedRadiusNorm * 2.5f, detected.suggestedRadiusNorm + 0.05f),
+                            keyframes = updatedKfs
+                        )
+                    )
+                }
+                _uiState.update { it.copy(statusBannerMessage = "${detected.label} — ready to track") }
+            }
+            _haptics.tryEmit(HapticCue.MARKER_SET)
+            saveCheckpoint()
+        }
     }
 
     // --- Multi-Tracker Management ---
@@ -386,7 +539,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     fun changeTrackerMode(id: String, mode: TrackingMode) {
         val frame = _uiState.value.currentFrame
         updateTracker(id) { t ->
-            val currentKf = com.example.export.LayerRenderer.interpolateOrGetKeyframe(t, frame)
+            val currentKf = LayerRenderer.interpolateOrGetKeyframe(t, frame)
                 ?: t.keyframes.values.firstOrNull()
             val cx = (currentKf?.x ?: 0.5f).coerceIn(0.15f, 0.85f)
             val cy = (currentKf?.y ?: 0.5f).coerceIn(0.15f, 0.85f)
@@ -409,6 +562,11 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             }
             PathProcessor.applySmoothing(t.copy(mode = mode, anchorFrame = frame, keyframes = updatedKfs))
         }
+        if (mode == TrackingMode.AUTO_FRAME) {
+            _uiState.update { it.copy(framing = it.framing.copy(autoFrameFollow = true)) }
+        } else if (mode == TrackingMode.STABILIZE) {
+            _uiState.update { it.copy(settings = it.settings.copy(previewStabilized = true)) }
+        }
     }
 
     fun resizeTrackerBoxes(id: String, patternNorm: Float, searchNorm: Float) {
@@ -427,7 +585,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         val cx = normX.coerceIn(0.02f, 0.98f)
         val cy = normY.coerceIn(0.02f, 0.98f)
         updateTracker(id) { t ->
-            val existing = com.example.export.LayerRenderer.interpolateOrGetKeyframe(t, frame)
+            val existing = LayerRenderer.interpolateOrGetKeyframe(t, frame)
             val deltaX = cx - (existing?.x ?: cx)
             val deltaY = cy - (existing?.y ?: cy)
             val shiftedQuad = existing?.planarCorners?.offsetBy(deltaX, deltaY)
@@ -447,7 +605,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         val nx = normX.coerceIn(0.01f, 0.99f)
         val ny = normY.coerceIn(0.01f, 0.99f)
         updateTracker(id) { t ->
-            val existing = com.example.export.LayerRenderer.interpolateOrGetKeyframe(t, frame)
+            val existing = LayerRenderer.interpolateOrGetKeyframe(t, frame)
             val cx = existing?.x ?: 0.5f
             val cy = existing?.y ?: 0.5f
             val r = t.patternRadiusNorm.coerceAtLeast(0.11f)
@@ -503,7 +661,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         trackingJob?.cancel()
 
         val state = _uiState.value
-        val meta = state.metadata ?: return
+        state.metadata ?: return
         val activeTracker = state.trackers.firstOrNull { it.id == state.selectedTrackerId }
             ?: state.trackers.firstOrNull()
             ?: return
@@ -513,10 +671,9 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
         trackingJob = viewModelScope.launch(Dispatchers.Default) {
             try {
-                // Ensure startFrame has a valid anchor keyframe
                 var workingTracker = activeTracker
                 if (!workingTracker.keyframes.containsKey(startFrame)) {
-                    val nearest = workingTracker.keyframes.values.minByOrNull { kotlin.math.abs(it.frameIndex - startFrame) }
+                    val nearest = workingTracker.keyframes.values.minByOrNull { abs(it.frameIndex - startFrame) }
                     val anchorKf = KeyframeData(
                         frameIndex = startFrame,
                         x = nearest?.x ?: 0.5f,
@@ -545,7 +702,6 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 val startNano = System.nanoTime()
                 var confidenceSum = 0f
 
-                // Track segment by segment (Bidirectional has two segments starting from startFrame)
                 val segments = when (direction) {
                     TrackDirection.FORWARD -> listOf((startFrame until state.outFrame).map { it to it + 1 })
                     TrackDirection.BACKWARD -> listOf((startFrame downTo state.inFrame + 1).map { it to it - 1 })
@@ -559,130 +715,144 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                     if (segment.isEmpty()) continue
 
                     val segStart = segment.first().first
-                    var prevBmp = decoder.getFrame(segStart, maxDecodeWidth = 1440)
-                        ?: throw IllegalStateException("Could not decode frame $segStart")
-                    var prevPyr = flowTracker.buildDownscaledPyramid(prevBmp, settings.downscaleWidth)
-                    var prevKf = workingTracker.keyframes.getValue(segStart)
+                    val isForward = segment.first().second > segStart
+                    val seqReader = if (isForward) decoder.openSequentialStream(segStart, maxDecodeWidth = 1440) else null
 
-                    var template = if (workingTracker.mode != TrackingMode.PLANAR) {
-                        flowTracker.extractFullResPattern(prevBmp, prevKf.x, prevKf.y, workingTracker.patternRadiusNorm)
-                    } else null
-                    var cornerTemplates = if (workingTracker.mode == TrackingMode.PLANAR && prevKf.planarCorners != null) {
-                        extractPlanarTemplates(prevBmp, prevKf.planarCorners!!, workingTracker.patternRadiusNorm * 0.7f)
-                    } else null
+                    try {
+                        var prevBmp = seqReader?.nextFrame(segStart)
+                            ?: decoder.getFrame(segStart, maxDecodeWidth = 1440)
+                            ?: throw IllegalStateException("Could not decode frame $segStart")
+                        var prevPyr = flowTracker.buildDownscaledPyramid(prevBmp, settings.downscaleWidth)
+                        var prevKf = workingTracker.keyframes.getValue(segStart)
 
-                    var framesSinceTemplateUpdate = 0
+                        var template = if (workingTracker.mode != TrackingMode.PLANAR) {
+                            flowTracker.extractFullResPattern(prevBmp, prevKf.x, prevKf.y, workingTracker.patternRadiusNorm)
+                        } else null
+                        var cornerTemplates = if (workingTracker.mode == TrackingMode.PLANAR && prevKf.planarCorners != null) {
+                            extractPlanarTemplates(prevBmp, prevKf.planarCorners!!, workingTracker.patternRadiusNorm * 0.7f)
+                        } else null
 
-                    for ((_, nextFrame) in segment) {
-                        ensureActive()
+                        var framesSinceTemplateUpdate = 0
 
-                        val currBmp = decoder.getFrame(nextFrame, maxDecodeWidth = 1440)
-                            ?: throw IllegalStateException("Could not decode frame $nextFrame")
-                        val currPyr = flowTracker.buildDownscaledPyramid(currBmp, settings.downscaleWidth)
+                        for ((_, nextFrame) in segment) {
+                            ensureActive()
 
-                        val stepRes = flowTracker.trackFrame(
-                            prevPyramid = prevPyr,
-                            currPyramid = currPyr,
-                            currFullBitmap = currBmp,
-                            prevKeyframe = prevKf,
-                            mode = workingTracker.mode,
-                            patternRadiusNorm = workingTracker.patternRadiusNorm,
-                            searchRadiusNorm = workingTracker.searchRadiusNorm,
-                            template = template,
-                            cornerTemplates = cornerTemplates
-                        )
+                            val currBmp = seqReader?.nextFrame(nextFrame)
+                                ?: decoder.getFrame(nextFrame, maxDecodeWidth = 1440)
+                                ?: throw IllegalStateException("Could not decode frame $nextFrame")
+                            val currPyr = flowTracker.buildDownscaledPyramid(currBmp, settings.downscaleWidth)
 
-                        val newKf = stepRes.keyframe.copy(
-                            frameIndex = nextFrame,
-                            isLowConfidence = stepRes.keyframe.confidence < settings.confidenceThreshold || stepRes.outOfFrame
-                        )
+                            val stepRes = flowTracker.trackFrame(
+                                prevPyramid = prevPyr,
+                                currPyramid = currPyr,
+                                currFullBitmap = currBmp,
+                                prevKeyframe = prevKf,
+                                mode = workingTracker.mode,
+                                patternRadiusNorm = workingTracker.patternRadiusNorm,
+                                searchRadiusNorm = workingTracker.searchRadiusNorm,
+                                template = template,
+                                cornerTemplates = cornerTemplates
+                            )
 
-                        workingTracker = PathProcessor.applySmoothing(
-                            workingTracker.copy(keyframes = workingTracker.keyframes + (nextFrame to newKf))
-                        )
+                            val rawNewKf = stepRes.keyframe.copy(
+                                frameIndex = nextFrame,
+                                isLowConfidence = stepRes.keyframe.confidence < settings.confidenceThreshold || stepRes.outOfFrame
+                            )
+                            val updatedRawMap = workingTracker.keyframes + (nextFrame to rawNewKf)
 
-                        processed++
-                        confidenceSum += newKf.confidence
-                        val elapsedSec = ((System.nanoTime() - startNano) / 1_000_000_000.0).coerceAtLeast(0.05)
-                        val trackFps = (processed / elapsedSec).toFloat()
+                            processed++
+                            confidenceSum += rawNewKf.confidence
+                            val elapsedSec = ((System.nanoTime() - startNano) / 1_000_000_000.0).coerceAtLeast(0.05)
+                            val trackFps = (processed / elapsedSec).toFloat()
 
-                        if (newKf.isLowConfidence) {
-                            _haptics.tryEmit(HapticCue.LOW_CONFIDENCE)
+                            if (rawNewKf.isLowConfidence) {
+                                workingTracker = PathProcessor.applySmoothing(workingTracker.copy(keyframes = updatedRawMap))
+                                _haptics.tryEmit(HapticCue.LOW_CONFIDENCE)
+                                _uiState.update { s ->
+                                    s.copy(
+                                        currentFrame = nextFrame,
+                                        currentFrameBitmap = currBmp,
+                                        trackers = s.trackers.map { if (it.id == workingTracker.id) workingTracker else it },
+                                        trackingStatus = TrackingStatus.PausedLowConfidence(
+                                            frameIndex = nextFrame,
+                                            confidence = rawNewKf.confidence,
+                                            trackerId = workingTracker.id,
+                                            direction = direction,
+                                            reason = if (stepRes.outOfFrame) {
+                                                "Target left frame boundary at F ${nextFrame + 1}"
+                                            } else {
+                                                "Confidence dropped to ${(rawNewKf.confidence * 100).toInt()}% at F ${nextFrame + 1}"
+                                            }
+                                        )
+                                    )
+                                }
+                                saveCheckpoint()
+                                return@launch
+                            }
+
+                            // Run full-path smoothing periodically during tracking (keeps tracking O(N), not O(N^2))
+                            workingTracker = if (processed % 6 == 0) {
+                                PathProcessor.applySmoothing(workingTracker.copy(keyframes = updatedRawMap))
+                            } else {
+                                workingTracker.copy(keyframes = updatedRawMap)
+                            }
+
+                            framesSinceTemplateUpdate++
+                            if (settings.autoUpdateIntervalFrames > 0 &&
+                                framesSinceTemplateUpdate >= settings.autoUpdateIntervalFrames &&
+                                rawNewKf.confidence >= max(0.74f, settings.confidenceThreshold + 0.1f)
+                            ) {
+                                if (workingTracker.mode == TrackingMode.PLANAR && rawNewKf.planarCorners != null) {
+                                    cornerTemplates = extractPlanarTemplates(currBmp, rawNewKf.planarCorners, workingTracker.patternRadiusNorm * 0.7f)
+                                } else {
+                                    template = flowTracker.extractFullResPattern(currBmp, rawNewKf.x, rawNewKf.y, workingTracker.patternRadiusNorm)
+                                }
+                                framesSinceTemplateUpdate = 0
+                            }
+
                             _uiState.update { s ->
                                 s.copy(
                                     currentFrame = nextFrame,
                                     currentFrameBitmap = currBmp,
                                     trackers = s.trackers.map { if (it.id == workingTracker.id) workingTracker else it },
-                                    trackingStatus = TrackingStatus.PausedLowConfidence(
-                                        frameIndex = nextFrame,
-                                        confidence = newKf.confidence,
-                                        trackerId = workingTracker.id,
-                                        direction = direction,
-                                        reason = if (stepRes.outOfFrame) {
-                                            "Target left frame boundary at F ${nextFrame + 1}"
-                                        } else {
-                                            "Confidence dropped to ${(newKf.confidence * 100).toInt()}% at F ${nextFrame + 1}"
-                                        }
+                                    trackingStatus = TrackingStatus.Running(
+                                        TrackingProgress(
+                                            currentFrame = nextFrame,
+                                            processedCount = processed,
+                                            totalToProcess = totalSteps,
+                                            fps = trackFps,
+                                            direction = direction,
+                                            activeTrackerName = workingTracker.name
+                                        )
                                     )
                                 )
                             }
-                            saveCheckpoint()
-                            return@launch
-                        }
 
-                        // Pattern auto-update every N frames (when confidence is strong)
-                        framesSinceTemplateUpdate++
-                        if (settings.autoUpdateIntervalFrames > 0 &&
-                            framesSinceTemplateUpdate >= settings.autoUpdateIntervalFrames &&
-                            newKf.confidence >= max(0.74f, settings.confidenceThreshold + 0.1f)
-                        ) {
-                            if (workingTracker.mode == TrackingMode.PLANAR && newKf.planarCorners != null) {
-                                cornerTemplates = extractPlanarTemplates(currBmp, newKf.planarCorners, workingTracker.patternRadiusNorm * 0.7f)
-                            } else {
-                                template = flowTracker.extractFullResPattern(currBmp, newKf.x, newKf.y, workingTracker.patternRadiusNorm)
+                            if (processed % 15 == 0) {
+                                saveCheckpoint()
                             }
-                            framesSinceTemplateUpdate = 0
-                        }
 
-                        // Update UI smoothly every frame (or every 2nd frame on fast loops)
-                        _uiState.update { s ->
-                            s.copy(
-                                currentFrame = nextFrame,
-                                currentFrameBitmap = currBmp,
-                                trackers = s.trackers.map { if (it.id == workingTracker.id) workingTracker else it },
-                                trackingStatus = TrackingStatus.Running(
-                                    TrackingProgress(
-                                        currentFrame = nextFrame,
-                                        processedCount = processed,
-                                        totalToProcess = totalSteps,
-                                        fps = trackFps,
-                                        direction = direction,
-                                        activeTrackerName = workingTracker.name
-                                    )
-                                )
-                            )
-                        }
+                            if (settings.thermalThrottleEnabled && processed % 8 == 0) {
+                                val cooldownMs = computeThermalCooldownMs()
+                                if (cooldownMs > 0L) delay(cooldownMs)
+                            }
 
-                        if (processed % 15 == 0) {
-                            saveCheckpoint()
+                            prevBmp = currBmp
+                            prevPyr = currPyr
+                            prevKf = rawNewKf
                         }
-
-                        // Thermal & battery throttle check
-                        if (settings.thermalThrottleEnabled && processed % 8 == 0) {
-                            val cooldownMs = computeThermalCooldownMs()
-                            if (cooldownMs > 0L) delay(cooldownMs)
-                        }
-
-                        prevBmp = currBmp
-                        prevPyr = currPyr
-                        prevKf = newKf
+                    } finally {
+                        runCatching { seqReader?.close() }
                     }
                 }
 
+                // Final full-path smoothing pass upon completion
+                workingTracker = PathProcessor.applySmoothing(workingTracker)
                 _haptics.tryEmit(HapticCue.TRACKING_DONE)
                 val avgConf = if (processed > 0) confidenceSum / processed else 1f
-                _uiState.update {
-                    it.copy(
+                _uiState.update { s ->
+                    s.copy(
+                        trackers = s.trackers.map { if (it.id == workingTracker.id) workingTracker else it },
                         trackingStatus = TrackingStatus.Completed(processed, avgConf),
                         statusBannerMessage = String.format("Tracked %d frames · Avg Conf %.0f%%", processed, avgConf * 100f)
                     )
@@ -701,7 +871,6 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun resumeAfterLowConfidence() {
         val status = _uiState.value.trackingStatus as? TrackingStatus.PausedLowConfidence ?: return
-        // Mark current frame as manual keyframe so resume treats it as trusted anchor
         val frame = _uiState.value.currentFrame
         updateTracker(status.trackerId) { t ->
             val kf = t.keyframes[frame]
@@ -722,6 +891,10 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissTrackingBanner() {
         _uiState.update { it.copy(trackingStatus = TrackingStatus.Idle, statusBannerMessage = null) }
+    }
+
+    fun showBanner(message: String) {
+        _uiState.update { it.copy(statusBannerMessage = message) }
     }
 
     fun cancelTracking() {
@@ -844,10 +1017,6 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(settings = it.settings.copy(previewStabilized = enabled)) }
     }
 
-    fun selectTab(tab: InspectorTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
-    }
-
     fun setShowSettingsSheet(show: Boolean) {
         _uiState.update { it.copy(showSettingsSheet = show) }
     }
@@ -857,7 +1026,20 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         saveCheckpoint()
     }
 
-    // --- Export (Video MP4 + JSON + CSV) ---
+    // --- Export & Prompt/Config Utility ---
+
+    fun buildShareableConfigText(): String {
+        val state = _uiState.value
+        return DataExporter.buildShareableConfigText(
+            metadata = state.metadata,
+            trackers = state.trackers,
+            layers = state.layers,
+            framing = state.framing,
+            settings = state.settings,
+            inFrame = state.inFrame,
+            outFrame = state.outFrame
+        )
+    }
 
     fun exportRenderedVideo() {
         val state = _uiState.value
@@ -882,6 +1064,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 outFrame = state.outFrame,
                 trackers = state.trackers,
                 layers = state.layers,
+                framing = state.framing,
                 applyStabilization = state.settings.previewStabilized,
                 onProgress = { prog ->
                     _uiState.update { it.copy(exportStatus = ExportStatus.Running(prog)) }
