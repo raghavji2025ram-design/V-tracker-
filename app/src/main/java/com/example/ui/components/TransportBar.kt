@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.FastForward
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.models.TrackDirection
@@ -50,12 +52,14 @@ fun TransportBar(
     isPlaying: Boolean,
     isTracking: Boolean,
     hasActiveTracker: Boolean,
+    selectedDirection: TrackDirection,
+    onSelectDirection: (TrackDirection) -> Unit,
     onJumpStart: () -> Unit,
     onStepBack: () -> Unit,
     onTogglePlay: () -> Unit,
     onStepForward: () -> Unit,
     onJumpEnd: () -> Unit,
-    onTrackDirection: (TrackDirection) -> Unit,
+    onStartTracking: (TrackDirection) -> Unit,
     onStopTracking: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -69,7 +73,120 @@ fun TransportBar(
             .background(EditorColors.SurfacePanel)
             .border(1.dp, EditorColors.BorderHairline)
     ) {
-        // Row 1: Timecode readout + Playback Transport
+        // Row 1: TrackIt-style Prominent START TRACKING button + Direction Selector
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Direction segmented pills (BWD / BOTH / FWD)
+            Row(
+                modifier = Modifier
+                    .height(40.dp)
+                    .border(1.dp, EditorColors.BorderStrong, RoundedCornerShape(3.dp))
+                    .clip(RoundedCornerShape(3.dp)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DirectionPill(
+                    icon = Icons.Outlined.FastRewind,
+                    label = "BWD",
+                    selected = selectedDirection == TrackDirection.BACKWARD,
+                    enabled = enabled && !isTracking,
+                    testTag = "dir_backward",
+                    onClick = { onSelectDirection(TrackDirection.BACKWARD) }
+                )
+                DirectionPill(
+                    icon = Icons.Outlined.SyncAlt,
+                    label = "BOTH",
+                    selected = selectedDirection == TrackDirection.BIDIRECTIONAL,
+                    enabled = enabled && !isTracking,
+                    testTag = "dir_bidirectional",
+                    onClick = { onSelectDirection(TrackDirection.BIDIRECTIONAL) }
+                )
+                DirectionPill(
+                    icon = Icons.Outlined.FastForward,
+                    label = "FWD",
+                    selected = selectedDirection == TrackDirection.FORWARD,
+                    enabled = enabled && !isTracking,
+                    testTag = "dir_forward",
+                    onClick = { onSelectDirection(TrackDirection.FORWARD) }
+                )
+            }
+
+            // Primary Start / Stop Tracking CTA
+            if (isTracking) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(EditorColors.AlertRedBg)
+                        .border(1.dp, EditorColors.ConfidenceLow, RoundedCornerShape(3.dp))
+                        .clickable(onClick = onStopTracking)
+                        .testTag("track_stop_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Outlined.Stop,
+                            contentDescription = "Stop Tracking",
+                            tint = EditorColors.ConfidenceLow,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "STOP TRACKING",
+                            style = EditorMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = EditorColors.ConfidenceLow
+                        )
+                    }
+                }
+            } else {
+                val canTrack = enabled && hasActiveTracker
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (canTrack) EditorColors.Amber else EditorColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (canTrack) EditorColors.Amber else EditorColors.BorderHairline,
+                            RoundedCornerShape(3.dp)
+                        )
+                        .clickable(enabled = canTrack) { onStartTracking(selectedDirection) }
+                        .testTag("start_tracking_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.CenterFocusStrong,
+                            contentDescription = "Start Tracking",
+                            tint = if (canTrack) EditorColors.AmberTextOn else EditorColors.TextMuted,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "START TRACKING",
+                            style = EditorMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (canTrack) EditorColors.AmberTextOn else EditorColors.TextMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        // Hairline divider
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(EditorColors.BorderHairline)
+        )
+
+        // Row 2: Timecode readout + Playback Transport
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -77,14 +194,14 @@ fun TransportBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.width(106.dp)) {
+            Column(modifier = Modifier.width(114.dp)) {
                 Text(
                     text = if (enabled) formatTimecode(currentFrame, fps) else "00:00:00:00",
                     style = EditorMonoStyle.copy(fontSize = 12.sp),
                     color = EditorColors.Amber
                 )
                 Text(
-                    text = if (enabled) String.format("F %04d/%04d", currentFrame + 1, totalFrames) else "NO CLIP",
+                    text = if (enabled) String.format("F %04d / %04d", currentFrame + 1, totalFrames) else "NO CLIP",
                     style = EditorMonoStyle.copy(fontSize = 10.sp),
                     color = EditorColors.TextSecondary
                 )
@@ -92,7 +209,7 @@ fun TransportBar(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 TransportIconButton(
                     icon = Icons.Outlined.FirstPage,
@@ -131,65 +248,41 @@ fun TransportBar(
                     onClick = onJumpEnd
                 )
             }
-
-            // Right side: Tracking Direction Controls (Backward, Both Ways, Forward, Stop)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                if (isTracking) {
-                    Box(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(EditorColors.AlertRedBg)
-                            .border(1.dp, EditorColors.ConfidenceLow, RoundedCornerShape(2.dp))
-                            .clickable(onClick = onStopTracking)
-                            .padding(horizontal = 10.dp)
-                            .testTag("track_stop_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Outlined.Stop,
-                                contentDescription = "Stop Tracking",
-                                tint = EditorColors.ConfidenceLow,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "STOP",
-                                style = EditorMonoStyle.copy(fontSize = 10.sp),
-                                color = EditorColors.ConfidenceLow
-                            )
-                        }
-                    }
-                } else {
-                    TrackActionChip(
-                        icon = Icons.Outlined.FastRewind,
-                        contentDescription = "Track Backward",
-                        enabled = enabled && hasActiveTracker,
-                        testTag = "track_backward_button",
-                        onClick = { onTrackDirection(TrackDirection.BACKWARD) }
-                    )
-                    TrackActionChip(
-                        icon = Icons.Outlined.SyncAlt,
-                        contentDescription = "Track Both Ways",
-                        enabled = enabled && hasActiveTracker,
-                        testTag = "track_bidirectional_button",
-                        onClick = { onTrackDirection(TrackDirection.BIDIRECTIONAL) }
-                    )
-                    TrackActionChip(
-                        icon = Icons.Outlined.FastForward,
-                        contentDescription = "Track Forward",
-                        enabled = enabled && hasActiveTracker,
-                        accent = true,
-                        testTag = "track_forward_button",
-                        onClick = { onTrackDirection(TrackDirection.FORWARD) }
-                    )
-                }
-            }
         }
+    }
+}
+
+@Composable
+private fun DirectionPill(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        !enabled -> EditorColors.SurfacePanel
+        selected -> EditorColors.AmberTint
+        else -> EditorColors.SurfaceElevated
+    }
+    val fg = when {
+        !enabled -> EditorColors.TextMuted
+        selected -> EditorColors.Amber
+        else -> EditorColors.TextSecondary
+    }
+    Column(
+        modifier = Modifier
+            .width(42.dp)
+            .height(40.dp)
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(14.dp))
+        Text(label, style = EditorMonoStyle.copy(fontSize = 8.5.sp), color = fg)
     }
 }
 
@@ -205,8 +298,9 @@ private fun TransportIconButton(
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .size(36.dp)
-            .clip(RoundedCornerShape(2.dp))
+            .size(40.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(EditorColors.SurfaceElevated.copy(alpha = if (enabled) 0.7f else 0.3f))
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center
@@ -215,48 +309,7 @@ private fun TransportIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = if (enabled) tint else EditorColors.TextMuted,
-            modifier = Modifier.size(19.dp)
-        )
-    }
-}
-
-@Composable
-private fun TrackActionChip(
-    icon: ImageVector,
-    contentDescription: String,
-    enabled: Boolean,
-    testTag: String,
-    accent: Boolean = false,
-    onClick: () -> Unit
-) {
-    val bg = when {
-        !enabled -> EditorColors.SurfaceElevated.copy(alpha = 0.5f)
-        accent -> EditorColors.Amber
-        else -> EditorColors.SurfaceElevated
-    }
-    val fg = when {
-        !enabled -> EditorColors.TextMuted
-        accent -> EditorColors.AmberTextOn
-        else -> EditorColors.TextPrimary
-    }
-    val border = if (accent && enabled) EditorColors.Amber else EditorColors.BorderStrong
-
-    Box(
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .size(width = 34.dp, height = 30.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(2.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = fg,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(20.dp)
         )
     }
 }

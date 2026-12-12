@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,10 +30,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,8 +52,6 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.export.LayerRenderer
@@ -78,8 +73,8 @@ import kotlin.math.roundToInt
 private enum class DragHandleTarget {
     NONE,
     TRACKER_CENTER,
-    PATTERN_RESIZE,
-    SEARCH_RESIZE,
+    PATTERN_CORNER,
+    SEARCH_CORNER,
     PLANAR_TL,
     PLANAR_TR,
     PLANAR_BR,
@@ -116,10 +111,9 @@ fun VideoViewer(
     }
 
     val density = LocalDensity.current
-    val hitRadiusPx = with(density) { 26.dp.toPx() } // > 44px diameter touch hit area!
+    val cornerHitPx = with(density) { 28.dp.toPx() } // 56dp mobile touch diameter
+    val centerHitPx = with(density) { 28.dp.toPx() }
 
-    var activeDrag by remember { mutableStateOf(DragHandleTarget.NONE) }
-    var activeDragTrackerId by remember { mutableStateOf<String?>(null) }
     var loupeNormPos by remember { mutableStateOf<Offset?>(null) }
     var loupeOnRight by remember { mutableStateOf(true) }
 
@@ -149,15 +143,20 @@ fun VideoViewer(
         val left = (viewW - dispW) * 0.5f + panOffset.x
         val top = (viewH - dispH) * 0.5f + panOffset.y
 
-        fun screenToNorm(pos: Offset): Offset {
-            val nx = ((pos.x - left) / dispW).coerceIn(0f, 1f)
-            val ny = ((pos.y - top) / dispH).coerceIn(0f, 1f)
-            return Offset(nx, ny)
-        }
-
-        fun normToScreen(nx: Float, ny: Float): Offset {
-            return Offset(left + nx * dispW, top + ny * dispH)
-        }
+        // Keep fresh references inside long-lived pointerInput so dragging NEVER cancels mid-gesture!
+        val latestTrackers by rememberUpdatedState(trackers)
+        val latestSelectedId by rememberUpdatedState(selectedTrackerId)
+        val latestFrame by rememberUpdatedState(currentFrame)
+        val latestSettings by rememberUpdatedState(settings)
+        val latestZoom by rememberUpdatedState(zoomScale)
+        val latestPan by rememberUpdatedState(panOffset)
+        val latestDispW by rememberUpdatedState(dispW)
+        val latestDispH by rememberUpdatedState(dispH)
+        val latestLeft by rememberUpdatedState(left)
+        val latestTop by rememberUpdatedState(top)
+        val latestBaseW by rememberUpdatedState(baseW)
+        val latestViewW by rememberUpdatedState(viewW)
+        val latestViewH by rememberUpdatedState(viewH)
 
         val selectedTracker = trackers.firstOrNull { it.id == selectedTrackerId } ?: trackers.firstOrNull()
 
@@ -165,131 +164,191 @@ fun VideoViewer(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("video_viewer_canvas")
-                .pointerInput(trackers, selectedTrackerId, currentFrame, zoomScale, panOffset, dispW, dispH, left, top) {
+                .pointerInput(metadata.uri) {
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         val downPos = firstDown.position
 
-                        // Hit-test active tracker handles first (44px+ hit radius)
+                        val curTrackers = latestTrackers
+                        val curSelected = curTrackers.firstOrNull { it.id == latestSelectedId } ?: curTrackers.firstOrNull()
+                        val curFrame = latestFrame
+                        val dW = latestDispW.coerceAtLeast(1f)
+                        val dH = latestDispH.coerceAtLeast(1f)
+                        val vLeft = latestLeft
+                        val vTop = latestTop
+                        val minDisp = min(dW, dH).coerceAtLeast(1f)
+
+                        fun toScreen(nx: Float, ny: Float) = Offset(vLeft + nx * dW, vTop + ny * dH)
+
                         var matchedHandle = DragHandleTarget.NONE
                         var matchedTrackerId: String? = null
+                        var startTargetNorm = Offset(0.5f, 0.5f)
+                        var startCenterNorm = Offset(0.5f, 0.5f)
+                        var startPatNorm = 0.045f
+                        var startSearchNorm = 0.12f
 
-                        val orderedTrackers = if (selectedTracker != null) {
-                            listOf(selectedTracker) + trackers.filter { it.id != selectedTracker.id }
-                        } else trackers
+                        val orderedTrackers = if (curSelected != null) {
+                            listOf(curSelected) + curTrackers.filter { it.id != curSelected.id }
+                        } else curTrackers
 
                         for (t in orderedTrackers) {
                             if (!t.isEnabled) continue
-                            val kf = LayerRenderer.interpolateOrGetKeyframe(t, currentFrame)
+                            val kf = LayerRenderer.interpolateOrGetKeyframe(t, curFrame)
                             val cx = kf?.x ?: 0.5f
                             val cy = kf?.y ?: 0.5f
 
                             if (t.mode == TrackingMode.PLANAR && kf?.planarCorners != null) {
                                 val pc = kf.planarCorners
                                 val corners = listOf(
-                                    DragHandleTarget.PLANAR_TL to normToScreen(pc.topLeftX, pc.topLeftY),
-                                    DragHandleTarget.PLANAR_TR to normToScreen(pc.topRightX, pc.topRightY),
-                                    DragHandleTarget.PLANAR_BR to normToScreen(pc.bottomRightX, pc.bottomRightY),
-                                    DragHandleTarget.PLANAR_BL to normToScreen(pc.bottomLeftX, pc.bottomLeftY)
+                                    Triple(DragHandleTarget.PLANAR_TL, Offset(pc.topLeftX, pc.topLeftY), toScreen(pc.topLeftX, pc.topLeftY)),
+                                    Triple(DragHandleTarget.PLANAR_TR, Offset(pc.topRightX, pc.topRightY), toScreen(pc.topRightX, pc.topRightY)),
+                                    Triple(DragHandleTarget.PLANAR_BR, Offset(pc.bottomRightX, pc.bottomRightY), toScreen(pc.bottomRightX, pc.bottomRightY)),
+                                    Triple(DragHandleTarget.PLANAR_BL, Offset(pc.bottomLeftX, pc.bottomLeftY), toScreen(pc.bottomLeftX, pc.bottomLeftY))
                                 )
-                                for ((hType, cPos) in corners) {
-                                    if (hypot(downPos.x - cPos.x, downPos.y - cPos.y) <= hitRadiusPx) {
+                                var bestDist = Float.MAX_VALUE
+                                for ((hType, cNorm, cPos) in corners) {
+                                    val d = hypot(downPos.x - cPos.x, downPos.y - cPos.y)
+                                    if (d <= cornerHitPx && d < bestDist) {
+                                        bestDist = d
                                         matchedHandle = hType
                                         matchedTrackerId = t.id
-                                        break
+                                        startTargetNorm = cNorm
                                     }
                                 }
                                 if (matchedHandle != DragHandleTarget.NONE) break
-                            }
 
-                            val centerScreen = normToScreen(cx, cy)
-                            val minDisp = min(dispW, dispH)
-                            val patHalfPx = t.patternRadiusNorm * minDisp
-                            val searchHalfPx = t.searchRadiusNorm * minDisp
-
-                            val patCorner = Offset(centerScreen.x + patHalfPx, centerScreen.y + patHalfPx)
-                            val searchCorner = Offset(centerScreen.x + searchHalfPx, centerScreen.y + searchHalfPx)
-
-                            when {
-                                hypot(downPos.x - centerScreen.x, downPos.y - centerScreen.y) <= hitRadiusPx -> {
+                                // Allow dragging anywhere inside the 4-corner quad to move the whole quad
+                                val screenPts = corners.map { it.third }
+                                if (isPointInQuad(downPos, screenPts)) {
                                     matchedHandle = DragHandleTarget.TRACKER_CENTER
                                     matchedTrackerId = t.id
+                                    startTargetNorm = Offset(cx, cy)
+                                    startCenterNorm = Offset(cx, cy)
+                                    break
                                 }
-                                hypot(downPos.x - patCorner.x, downPos.y - patCorner.y) <= hitRadiusPx -> {
-                                    matchedHandle = DragHandleTarget.PATTERN_RESIZE
+                            } else {
+                                val centerScreen = toScreen(cx, cy)
+                                val patHalfPx = t.patternRadiusNorm * minDisp
+                                val searchHalfPx = t.searchRadiusNorm * minDisp
+
+                                // Check all 4 pattern box corners first
+                                val patCorners = listOf(
+                                    Offset(centerScreen.x - patHalfPx, centerScreen.y - patHalfPx),
+                                    Offset(centerScreen.x + patHalfPx, centerScreen.y - patHalfPx),
+                                    Offset(centerScreen.x + patHalfPx, centerScreen.y + patHalfPx),
+                                    Offset(centerScreen.x - patHalfPx, centerScreen.y + patHalfPx)
+                                )
+                                val patCornerDist = patCorners.minOf { hypot(downPos.x - it.x, downPos.y - it.y) }
+                                if (patCornerDist <= cornerHitPx) {
+                                    matchedHandle = DragHandleTarget.PATTERN_CORNER
                                     matchedTrackerId = t.id
+                                    startCenterNorm = Offset(cx, cy)
+                                    startPatNorm = t.patternRadiusNorm
+                                    startSearchNorm = t.searchRadiusNorm
+                                    break
                                 }
-                                hypot(downPos.x - searchCorner.x, downPos.y - searchCorner.y) <= hitRadiusPx -> {
-                                    matchedHandle = DragHandleTarget.SEARCH_RESIZE
+
+                                // Check all 4 search box corners if visible
+                                if (latestSettings.showSearchBoxes) {
+                                    val searchCorners = listOf(
+                                        Offset(centerScreen.x - searchHalfPx, centerScreen.y - searchHalfPx),
+                                        Offset(centerScreen.x + searchHalfPx, centerScreen.y - searchHalfPx),
+                                        Offset(centerScreen.x + searchHalfPx, centerScreen.y + searchHalfPx),
+                                        Offset(centerScreen.x - searchHalfPx, centerScreen.y + searchHalfPx)
+                                    )
+                                    val searchCornerDist = searchCorners.minOf { hypot(downPos.x - it.x, downPos.y - it.y) }
+                                    if (searchCornerDist <= cornerHitPx) {
+                                        matchedHandle = DragHandleTarget.SEARCH_CORNER
+                                        matchedTrackerId = t.id
+                                        startCenterNorm = Offset(cx, cy)
+                                        startPatNorm = t.patternRadiusNorm
+                                        startSearchNorm = t.searchRadiusNorm
+                                        break
+                                    }
+                                }
+
+                                // Touch anywhere inside the pattern box OR within centerHitPx moves the tracker box!
+                                val insidePatternBox = abs(downPos.x - centerScreen.x) <= max(patHalfPx, centerHitPx) &&
+                                    abs(downPos.y - centerScreen.y) <= max(patHalfPx, centerHitPx)
+                                if (insidePatternBox) {
+                                    matchedHandle = DragHandleTarget.TRACKER_CENTER
                                     matchedTrackerId = t.id
+                                    startTargetNorm = Offset(cx, cy)
+                                    startCenterNorm = Offset(cx, cy)
+                                    break
                                 }
                             }
-                            if (matchedHandle != DragHandleTarget.NONE) break
                         }
 
                         if (matchedHandle != DragHandleTarget.NONE && matchedTrackerId != null) {
                             onSelectTracker(matchedTrackerId)
-                            activeDrag = matchedHandle
-                            activeDragTrackerId = matchedTrackerId
-                            loupeOnRight = downPos.x < viewW * 0.5f
-                            loupeNormPos = screenToNorm(downPos)
+                            loupeOnRight = downPos.x < latestViewW * 0.5f
+                            loupeNormPos = startTargetNorm
                             firstDown.consume()
 
                             while (true) {
                                 val event = awaitPointerEvent()
+                                // If user places a second finger while dragging, keep single-pointer tracking cleanly
                                 val change = event.changes.firstOrNull { it.id == firstDown.id } ?: break
                                 if (!change.pressed) {
                                     change.consume()
                                     break
                                 }
                                 if (change.positionChanged()) {
-                                    val pos = change.position
-                                    val norm = screenToNorm(pos)
-                                    loupeOnRight = pos.x < viewW * 0.5f
-                                    loupeNormPos = norm
+                                    val curPos = change.position
+                                    val deltaScreen = curPos - downPos
+                                    loupeOnRight = curPos.x < latestViewW * 0.5f
 
-                                    val tObj = trackers.firstOrNull { it.id == matchedTrackerId }
                                     when (matchedHandle) {
                                         DragHandleTarget.TRACKER_CENTER -> {
-                                            onDragTrackerCenter(matchedTrackerId, norm.x, norm.y)
+                                            val nx = (startTargetNorm.x + deltaScreen.x / dW).coerceIn(0.02f, 0.98f)
+                                            val ny = (startTargetNorm.y + deltaScreen.y / dH).coerceIn(0.02f, 0.98f)
+                                            loupeNormPos = Offset(nx, ny)
+                                            onDragTrackerCenter(matchedTrackerId, nx, ny)
                                         }
-                                        DragHandleTarget.PLANAR_TL -> onDragPlanarCorner(matchedTrackerId, 0, norm.x, norm.y)
-                                        DragHandleTarget.PLANAR_TR -> onDragPlanarCorner(matchedTrackerId, 1, norm.x, norm.y)
-                                        DragHandleTarget.PLANAR_BR -> onDragPlanarCorner(matchedTrackerId, 2, norm.x, norm.y)
-                                        DragHandleTarget.PLANAR_BL -> onDragPlanarCorner(matchedTrackerId, 3, norm.x, norm.y)
-                                        DragHandleTarget.PATTERN_RESIZE -> {
-                                            if (tObj != null) {
-                                                val kf = LayerRenderer.interpolateOrGetKeyframe(tObj, currentFrame)
-                                                val c = normToScreen(kf?.x ?: 0.5f, kf?.y ?: 0.5f)
-                                                val minDisp = min(dispW, dispH).coerceAtLeast(1f)
-                                                val newPat = (max(abs(pos.x - c.x), abs(pos.y - c.y)) / minDisp)
-                                                    .coerceIn(0.02f, 0.16f)
-                                                val newSearch = max(tObj.searchRadiusNorm, newPat + 0.03f)
-                                                onResizeTrackerBoxes(matchedTrackerId, newPat, newSearch)
+                                        DragHandleTarget.PLANAR_TL,
+                                        DragHandleTarget.PLANAR_TR,
+                                        DragHandleTarget.PLANAR_BR,
+                                        DragHandleTarget.PLANAR_BL -> {
+                                            val nx = (startTargetNorm.x + deltaScreen.x / dW).coerceIn(0.01f, 0.99f)
+                                            val ny = (startTargetNorm.y + deltaScreen.y / dH).coerceIn(0.01f, 0.99f)
+                                            loupeNormPos = Offset(nx, ny)
+                                            val cornerIdx = when (matchedHandle) {
+                                                DragHandleTarget.PLANAR_TL -> 0
+                                                DragHandleTarget.PLANAR_TR -> 1
+                                                DragHandleTarget.PLANAR_BR -> 2
+                                                else -> 3
                                             }
+                                            onDragPlanarCorner(matchedTrackerId, cornerIdx, nx, ny)
                                         }
-                                        DragHandleTarget.SEARCH_RESIZE -> {
-                                            if (tObj != null) {
-                                                val kf = LayerRenderer.interpolateOrGetKeyframe(tObj, currentFrame)
-                                                val c = normToScreen(kf?.x ?: 0.5f, kf?.y ?: 0.5f)
-                                                val minDisp = min(dispW, dispH).coerceAtLeast(1f)
-                                                val newSearch = (max(abs(pos.x - c.x), abs(pos.y - c.y)) / minDisp)
-                                                    .coerceIn(tObj.patternRadiusNorm + 0.025f, 0.35f)
-                                                onResizeTrackerBoxes(matchedTrackerId, tObj.patternRadiusNorm, newSearch)
-                                            }
+                                        DragHandleTarget.PATTERN_CORNER -> {
+                                            val cScreen = Offset(vLeft + startCenterNorm.x * dW, vTop + startCenterNorm.y * dH)
+                                            val newHalfPx = max(abs(curPos.x - cScreen.x), abs(curPos.y - cScreen.y))
+                                            val newPat = (newHalfPx / minDisp).coerceIn(0.025f, 0.24f)
+                                            val newSearch = max(startSearchNorm, newPat + 0.03f)
+                                            loupeNormPos = Offset(
+                                                ((curPos.x - vLeft) / dW).coerceIn(0f, 1f),
+                                                ((curPos.y - vTop) / dH).coerceIn(0f, 1f)
+                                            )
+                                            onResizeTrackerBoxes(matchedTrackerId, newPat, newSearch)
+                                        }
+                                        DragHandleTarget.SEARCH_CORNER -> {
+                                            val cScreen = Offset(vLeft + startCenterNorm.x * dW, vTop + startCenterNorm.y * dH)
+                                            val newHalfPx = max(abs(curPos.x - cScreen.x), abs(curPos.y - cScreen.y))
+                                            val newSearch = (newHalfPx / minDisp).coerceIn(startPatNorm + 0.03f, 0.42f)
+                                            loupeNormPos = null
+                                            onResizeTrackerBoxes(matchedTrackerId, startPatNorm, newSearch)
                                         }
                                         DragHandleTarget.NONE -> Unit
                                     }
                                     change.consume()
                                 }
                             }
-                            activeDrag = DragHandleTarget.NONE
-                            activeDragTrackerId = null
                             loupeNormPos = null
                         } else {
-                            // Pinch-zoom & pan gesture
-                            var currentZoom = zoomScale
-                            var currentPan = panOffset
+                            // Pinch-zoom & pan gesture using latestZoom / latestPan
+                            var currentZoom = latestZoom
+                            var currentPan = latestPan
                             while (true) {
                                 val event = awaitPointerEvent()
                                 if (event.changes.none { it.pressed }) break
@@ -297,9 +356,9 @@ fun VideoViewer(
                                 val panChange = event.calculatePan()
                                 if (zoomChange != 1f || panChange != Offset.Zero) {
                                     currentZoom = (currentZoom * zoomChange).coerceIn(1.0f, 6.0f)
-                                    val maxPanX = (baseW * (currentZoom - 1f)) * 0.5f + viewW * 0.25f
-                                    val maxPanY = (baseH * (currentZoom - 1f)) * 0.5f + viewH * 0.25f
-                                    currentPan = if (currentZoom <= 1.02f && panChange == Offset.Zero) {
+                                    val maxPanX = (latestBaseW * (currentZoom - 1f)) * 0.5f + latestViewW * 0.25f
+                                    val maxPanY = (latestBaseW / vidAspect * (currentZoom - 1f)) * 0.5f + latestViewH * 0.25f
+                                    currentPan = if (currentZoom <= 1.02f && zoomChange < 1f) {
                                         Offset.Zero
                                     } else {
                                         Offset(
@@ -405,7 +464,7 @@ fun VideoViewer(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
-                        .background(EditorColors.BgCanvas.copy(alpha = 0.85f), RoundedCornerShape(2.dp))
+                        .background(EditorColors.BgCanvas.copy(alpha = 0.86f), RoundedCornerShape(2.dp))
                         .border(1.dp, EditorColors.BorderHairline, RoundedCornerShape(2.dp))
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -417,13 +476,13 @@ fun VideoViewer(
                             .background(selectedTracker.color, RoundedCornerShape(1.dp))
                     )
                     Text(
-                        text = String.format("X:%6.1f Y:%6.1f", xPx, yPx),
+                        text = String.format("X:%5.0f Y:%5.0f", xPx, yPx),
                         style = EditorMonoStyle,
                         color = EditorColors.TextPrimary
                     )
                     if (kf != null) {
                         Text(
-                            text = String.format("CONF:%4.0f%%", conf),
+                            text = String.format("%.0f%%", conf),
                             style = EditorMonoStyle,
                             color = confColor
                         )
@@ -448,6 +507,23 @@ fun VideoViewer(
     }
 }
 
+private fun isPointInQuad(p: Offset, quad: List<Offset>): Boolean {
+    if (quad.size != 4) return false
+    var inside = false
+    var j = 3
+    for (i in 0 until 4) {
+        val xi = quad[i].x
+        val yi = quad[i].y
+        val xj = quad[j].x
+        val yj = quad[j].y
+        val intersect = ((yi > p.y) != (yj > p.y)) &&
+            (p.x < (xj - xi) * (p.y - yi) / ((yj - yi).let { if (abs(it) < 1e-5f) 1e-5f else it }) + xi)
+        if (intersect) inside = !inside
+        j = i
+    }
+    return inside
+}
+
 @Composable
 private fun MagnifierLoupe(
     bitmap: Bitmap,
@@ -465,21 +541,37 @@ private fun MagnifierLoupe(
     ) {
         Canvas(
             modifier = Modifier
-                .size(108.dp)
+                .size(110.dp)
                 .clip(RoundedCornerShape(2.dp))
+                .background(Color.Black)
         ) {
-            val cropHalf = (min(bitmap.width, bitmap.height) * 0.065f).roundToInt().coerceIn(18, 90)
+            val cropHalf = (min(bitmap.width, bitmap.height) * 0.06f).roundToInt().coerceIn(16, 84)
             val cx = (targetNorm.x * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
             val cy = (targetNorm.y * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
 
-            val srcLeft = (cx - cropHalf).coerceIn(0, max(0, bitmap.width - cropHalf * 2))
-            val srcTop = (cy - cropHalf).coerceIn(0, max(0, bitmap.height - cropHalf * 2))
-            val srcW = min(cropHalf * 2, bitmap.width - srcLeft).coerceAtLeast(1)
-            val srcH = min(cropHalf * 2, bitmap.height - srcTop).coerceAtLeast(1)
+            // Unclamped source window centered strictly on (cx, cy) so crosshair is always pixel-exact
+            val reqLeft = cx - cropHalf
+            val reqTop = cy - cropHalf
+            val reqSpan = (cropHalf * 2).coerceAtLeast(1)
+
+            val srcLeft = reqLeft.coerceIn(0, bitmap.width - 1)
+            val srcTop = reqTop.coerceIn(0, bitmap.height - 1)
+            val srcRight = (reqLeft + reqSpan).coerceIn(srcLeft + 1, bitmap.width)
+            val srcBottom = (reqTop + reqSpan).coerceIn(srcTop + 1, bitmap.height)
+
+            val dstLeft = ((srcLeft - reqLeft).toFloat() / reqSpan) * size.width
+            val dstTop = ((srcTop - reqTop).toFloat() / reqSpan) * size.height
+            val dstRight = ((srcRight - reqLeft).toFloat() / reqSpan) * size.width
+            val dstBottom = ((srcBottom - reqTop).toFloat() / reqSpan) * size.height
 
             drawIntoCanvas { composeCanvas ->
-                val dst = android.graphics.Rect(0, 0, size.width.roundToInt(), size.height.roundToInt())
-                val src = android.graphics.Rect(srcLeft, srcTop, srcLeft + srcW, srcTop + srcH)
+                val dst = android.graphics.Rect(
+                    dstLeft.roundToInt(),
+                    dstTop.roundToInt(),
+                    dstRight.roundToInt(),
+                    dstBottom.roundToInt()
+                )
+                val src = android.graphics.Rect(srcLeft, srcTop, srcRight, srcBottom)
                 val paint = android.graphics.Paint().apply { isFilterBitmap = false }
                 composeCanvas.nativeCanvas.drawBitmap(bitmap, src, dst, paint)
             }
@@ -513,7 +605,6 @@ private fun DrawScope.drawMotionTrail(
     val sorted = tracker.keyframes.values.sortedBy { it.frameIndex }
     if (sorted.size < 2) return
 
-    // Raw path (subtle dashed) when smoothing is active
     val rawPath = Path()
     val smoothPath = Path()
 
@@ -542,7 +633,6 @@ private fun DrawScope.drawMotionTrail(
         style = Stroke(width = if (isSelected) 1.8.dp.toPx() else 1.2.dp.toPx())
     )
 
-    // Keyframe & low-confidence nodes along trail
     sorted.forEach { kf ->
         val sx = left + kf.smoothX * dispW
         val sy = top + kf.smoothY * dispH
@@ -577,7 +667,7 @@ private fun DrawScope.drawPointTrackerReticle(
         val searchRectTopLeft = Offset(center.x - searchHalfPx, center.y - searchHalfPx)
         val searchSize = Size(searchHalfPx * 2f, searchHalfPx * 2f)
         drawRect(
-            color = activeColor.copy(alpha = alpha * 0.55f),
+            color = activeColor.copy(alpha = alpha * 0.50f),
             topLeft = searchRectTopLeft,
             size = searchSize,
             style = Stroke(
@@ -586,43 +676,62 @@ private fun DrawScope.drawPointTrackerReticle(
             )
         )
         if (isSelected) {
-            // Search resize handle at bottom-right corner
-            val sh = Offset(center.x + searchHalfPx, center.y + searchHalfPx)
-            drawRect(
-                color = EditorColors.BgCanvas,
-                topLeft = Offset(sh.x - 4.dp.toPx(), sh.y - 4.dp.toPx()),
-                size = Size(8.dp.toPx(), 8.dp.toPx())
+            val sCorners = listOf(
+                Offset(center.x - searchHalfPx, center.y - searchHalfPx),
+                Offset(center.x + searchHalfPx, center.y - searchHalfPx),
+                Offset(center.x + searchHalfPx, center.y + searchHalfPx),
+                Offset(center.x - searchHalfPx, center.y + searchHalfPx)
             )
-            drawRect(
-                color = activeColor,
-                topLeft = Offset(sh.x - 4.dp.toPx(), sh.y - 4.dp.toPx()),
-                size = Size(8.dp.toPx(), 8.dp.toPx()),
-                style = Stroke(1.2.dp.toPx())
-            )
+            sCorners.forEach { sc ->
+                drawRect(
+                    color = EditorColors.BgCanvas,
+                    topLeft = Offset(sc.x - 4.dp.toPx(), sc.y - 4.dp.toPx()),
+                    size = Size(8.dp.toPx(), 8.dp.toPx())
+                )
+                drawRect(
+                    color = activeColor.copy(alpha = 0.85f),
+                    topLeft = Offset(sc.x - 4.dp.toPx(), sc.y - 4.dp.toPx()),
+                    size = Size(8.dp.toPx(), 8.dp.toPx()),
+                    style = Stroke(1.2.dp.toPx())
+                )
+            }
         }
     }
 
-    // Pattern box
+    // Pattern box with subtle interior fill so mobile users immediately see the draggable zone
     val patTopLeft = Offset(center.x - patternHalfPx, center.y - patternHalfPx)
     val patSize = Size(patternHalfPx * 2f, patternHalfPx * 2f)
+    drawRect(
+        color = activeColor.copy(alpha = if (isSelected) 0.08f else 0.03f),
+        topLeft = patTopLeft,
+        size = patSize
+    )
     drawRect(
         color = activeColor.copy(alpha = alpha),
         topLeft = patTopLeft,
         size = patSize,
-        style = Stroke(width = if (isSelected) 1.6.dp.toPx() else 1.dp.toPx())
+        style = Stroke(width = if (isSelected) 1.8.dp.toPx() else 1.dp.toPx())
     )
 
     // Crosshair inside pattern box
     val arm = 8.dp.toPx()
-    drawLine(activeColor.copy(alpha = alpha), Offset(center.x - arm, center.y), Offset(center.x + arm, center.y), 1.2.dp.toPx())
-    drawLine(activeColor.copy(alpha = alpha), Offset(center.x, center.y - arm), Offset(center.x, center.y + arm), 1.2.dp.toPx())
-    drawCircle(activeColor.copy(alpha = alpha), radius = 2.5.dp.toPx(), center = center)
+    drawLine(activeColor.copy(alpha = alpha), Offset(center.x - arm, center.y), Offset(center.x + arm, center.y), 1.4.dp.toPx())
+    drawLine(activeColor.copy(alpha = alpha), Offset(center.x, center.y - arm), Offset(center.x, center.y + arm), 1.4.dp.toPx())
+    drawCircle(activeColor.copy(alpha = alpha), radius = 3.dp.toPx(), center = center)
 
     if (isSelected) {
-        // Pattern resize handle at bottom-right corner
-        val ph = Offset(center.x + patternHalfPx, center.y + patternHalfPx)
-        drawCircle(EditorColors.BgCanvas, radius = 4.dp.toPx(), center = ph)
-        drawCircle(activeColor, radius = 4.dp.toPx(), center = ph, style = Stroke(1.4.dp.toPx()))
+        // High-visibility mobile corner handles on all 4 corners of Pattern Box
+        val pCorners = listOf(
+            Offset(center.x - patternHalfPx, center.y - patternHalfPx),
+            Offset(center.x + patternHalfPx, center.y - patternHalfPx),
+            Offset(center.x + patternHalfPx, center.y + patternHalfPx),
+            Offset(center.x - patternHalfPx, center.y + patternHalfPx)
+        )
+        pCorners.forEach { pc ->
+            drawCircle(EditorColors.BgCanvas, radius = 5.5.dp.toPx(), center = pc)
+            drawCircle(activeColor, radius = 5.5.dp.toPx(), center = pc, style = Stroke(1.8.dp.toPx()))
+            drawCircle(activeColor, radius = 2.dp.toPx(), center = pc)
+        }
     }
 }
 
@@ -650,21 +759,24 @@ private fun DrawScope.drawPlanarQuadOverlay(
     }
     drawPath(
         path = path,
-        color = color.copy(alpha = 0.08f)
+        color = color.copy(alpha = 0.11f)
     )
     drawPath(
         path = path,
         color = color.copy(alpha = if (isSelected) 0.95f else 0.55f),
-        style = Stroke(width = if (isSelected) 1.8.dp.toPx() else 1.2.dp.toPx())
+        style = Stroke(width = if (isSelected) 2.dp.toPx() else 1.2.dp.toPx())
     )
-    // Diagonals
-    drawLine(color.copy(alpha = 0.35f), pts[0], pts[2], 1.dp.toPx())
-    drawLine(color.copy(alpha = 0.35f), pts[1], pts[3], 1.dp.toPx())
+    // Diagonals + center dot
+    drawLine(color.copy(alpha = 0.40f), pts[0], pts[2], 1.dp.toPx())
+    drawLine(color.copy(alpha = 0.40f), pts[1], pts[3], 1.dp.toPx())
+    val (cx, cy) = corners.center()
+    drawCircle(color, radius = 3.dp.toPx(), center = Offset(left + cx * dispW, top + cy * dispH))
 
     if (isSelected) {
         pts.forEach { p ->
-            drawCircle(EditorColors.BgCanvas, radius = 5.5.dp.toPx(), center = p)
-            drawCircle(color, radius = 5.5.dp.toPx(), center = p, style = Stroke(1.6.dp.toPx()))
+            drawCircle(EditorColors.BgCanvas, radius = 7.dp.toPx(), center = p)
+            drawCircle(color, radius = 7.dp.toPx(), center = p, style = Stroke(2.2.dp.toPx()))
+            drawCircle(color, radius = 2.5.dp.toPx(), center = p)
         }
     }
 }
@@ -695,15 +807,15 @@ private fun EmptyViewerState(
                 imageVector = Icons.Outlined.CenterFocusStrong,
                 contentDescription = "No clip loaded",
                 tint = EditorColors.Amber,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(34.dp)
             )
             Text(
-                text = "NO FOOTAGE LOADED",
+                text = "IMPORT VIDEO TO TRACK",
                 style = EditorTypography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = EditorColors.TextPrimary
             )
             Text(
-                text = "Import a video clip from your device or generate a 24fps handheld calibration clip to begin optical flow tracking.",
+                text = "Select a video from your gallery, place the tracking box on any subject, and tap Start Tracking.",
                 style = EditorTypography.bodySmall,
                 color = EditorColors.TextSecondary
             )
@@ -722,7 +834,7 @@ private fun EmptyViewerState(
                 ) {
                     Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Import Clip", style = EditorTypography.labelLarge)
+                    Text("Select Video", style = EditorTypography.labelLarge)
                 }
 
                 OutlinedButton(
@@ -738,7 +850,7 @@ private fun EmptyViewerState(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Calibration Clip", style = EditorTypography.labelMedium, color = EditorColors.TextPrimary)
+                    Text("Demo Clip", style = EditorTypography.labelMedium, color = EditorColors.TextPrimary)
                 }
             }
         }

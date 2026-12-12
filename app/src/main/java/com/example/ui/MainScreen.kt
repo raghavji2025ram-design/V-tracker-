@@ -214,12 +214,14 @@ fun MainScreen(viewModel: TrackerViewModel) {
                         isPlaying = state.isPlaying,
                         isTracking = isTracking,
                         hasActiveTracker = activeTracker != null,
+                        selectedDirection = state.selectedTrackDirection,
+                        onSelectDirection = viewModel::setTrackDirection,
                         onJumpStart = viewModel::jumpToStart,
                         onStepBack = { viewModel.stepFrame(-1) },
                         onTogglePlay = viewModel::togglePlayback,
                         onStepForward = { viewModel.stepFrame(1) },
                         onJumpEnd = viewModel::jumpToEnd,
-                        onTrackDirection = { viewModel.startTracking(it) },
+                        onStartTracking = { viewModel.startTracking(it) },
                         onStopTracking = viewModel::cancelTracking
                     )
 
@@ -273,6 +275,7 @@ fun MainScreen(viewModel: TrackerViewModel) {
                             onResizeTrackerBoxes = viewModel::resizeTrackerBoxes,
                             onClearTrackerPath = viewModel::clearTrackerPath,
                             onJumpNextRedFrame = viewModel::jumpToNextRedFrame,
+                            onRecenterTracker = viewModel::recenterTracker,
                             onAddLayer = viewModel::addLayer,
                             onPickImageForLayer = { lid ->
                                 pendingImageLayerId = lid
@@ -345,12 +348,14 @@ fun MainScreen(viewModel: TrackerViewModel) {
                     isPlaying = state.isPlaying,
                     isTracking = isTracking,
                     hasActiveTracker = activeTracker != null,
+                    selectedDirection = state.selectedTrackDirection,
+                    onSelectDirection = viewModel::setTrackDirection,
                     onJumpStart = viewModel::jumpToStart,
                     onStepBack = { viewModel.stepFrame(-1) },
                     onTogglePlay = viewModel::togglePlayback,
                     onStepForward = { viewModel.stepFrame(1) },
                     onJumpEnd = viewModel::jumpToEnd,
-                    onTrackDirection = { viewModel.startTracking(it) },
+                    onStartTracking = { viewModel.startTracking(it) },
                     onStopTracking = viewModel::cancelTracking
                 )
 
@@ -386,6 +391,7 @@ fun MainScreen(viewModel: TrackerViewModel) {
                     onResizeTrackerBoxes = viewModel::resizeTrackerBoxes,
                     onClearTrackerPath = viewModel::clearTrackerPath,
                     onJumpNextRedFrame = viewModel::jumpToNextRedFrame,
+                    onRecenterTracker = viewModel::recenterTracker,
                     onAddLayer = viewModel::addLayer,
                     onPickImageForLayer = { lid ->
                         pendingImageLayerId = lid
@@ -401,7 +407,7 @@ fun MainScreen(viewModel: TrackerViewModel) {
                     onExportJson = viewModel::exportTrackingJson,
                     onExportCsv = viewModel::exportTrackingCsv,
                     onShareLastExport = ::shareFile,
-                    modifier = Modifier.height(190.dp)
+                    modifier = Modifier.height(185.dp)
                 )
 
                 InspectorTabBar(

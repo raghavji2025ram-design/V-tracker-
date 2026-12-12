@@ -66,6 +66,7 @@ data class EditorUiState(
     val isLoadingClip: Boolean = false,
     val trackers: List<TrackerInstance> = emptyList(),
     val selectedTrackerId: String? = null,
+    val selectedTrackDirection: TrackDirection = TrackDirection.FORWARD,
     val layers: List<AttachedLayer> = emptyList(),
     val selectedLayerId: String? = null,
     val selectedTab: InspectorTab = InspectorTab.TRACKER,
@@ -155,6 +156,12 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     fun loadVideoUri(uri: Uri) {
         stopPlayback()
         cancelTracking()
+        runCatching {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
         _uiState.update { it.copy(isLoadingClip = true, statusBannerMessage = null, exportStatus = ExportStatus.Idle) }
 
         viewModelScope.launch {
@@ -346,8 +353,16 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setTrackDirection(direction: TrackDirection) {
+        _uiState.update { it.copy(selectedTrackDirection = direction) }
+    }
+
     fun selectTracker(id: String) {
         _uiState.update { it.copy(selectedTrackerId = id) }
+    }
+
+    fun recenterTracker(id: String) {
+        dragTrackerCenter(id, 0.5f, 0.5f)
     }
 
     fun deleteTracker(id: String) {
@@ -371,18 +386,20 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     fun changeTrackerMode(id: String, mode: TrackingMode) {
         val frame = _uiState.value.currentFrame
         updateTracker(id) { t ->
-            val currentKf = t.keyframes[frame] ?: t.keyframes.values.firstOrNull()
-            val cx = currentKf?.x ?: 0.5f
-            val cy = currentKf?.y ?: 0.5f
+            val currentKf = com.example.export.LayerRenderer.interpolateOrGetKeyframe(t, frame)
+                ?: t.keyframes.values.firstOrNull()
+            val cx = (currentKf?.x ?: 0.5f).coerceIn(0.15f, 0.85f)
+            val cy = (currentKf?.y ?: 0.5f).coerceIn(0.15f, 0.85f)
             val updatedKfs = if (mode == TrackingMode.PLANAR) {
-                val r = t.patternRadiusNorm.coerceAtLeast(0.06f)
+                val r = t.patternRadiusNorm.coerceAtLeast(0.11f)
                 val defaultQuad = PlanarCorners(
-                    cx - r, cy - r,
-                    cx + r, cy - r,
-                    cx + r, cy + r,
-                    cx - r, cy + r
+                    (cx - r).coerceIn(0.03f, 0.97f), (cy - r).coerceIn(0.03f, 0.97f),
+                    (cx + r).coerceIn(0.03f, 0.97f), (cy - r).coerceIn(0.03f, 0.97f),
+                    (cx + r).coerceIn(0.03f, 0.97f), (cy + r).coerceIn(0.03f, 0.97f),
+                    (cx - r).coerceIn(0.03f, 0.97f), (cy + r).coerceIn(0.03f, 0.97f)
                 )
                 val base = (currentKf ?: KeyframeData(frame, cx, cy)).copy(
+                    frameIndex = frame,
                     planarCorners = currentKf?.planarCorners ?: defaultQuad,
                     smoothPlanarCorners = currentKf?.smoothPlanarCorners ?: defaultQuad
                 )
@@ -396,25 +413,29 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun resizeTrackerBoxes(id: String, patternNorm: Float, searchNorm: Float) {
         updateTracker(id) {
+            val pat = patternNorm.coerceIn(0.025f, 0.24f)
+            val search = searchNorm.coerceIn(pat + 0.03f, 0.42f)
             it.copy(
-                patternRadiusNorm = patternNorm.coerceIn(0.02f, 0.16f),
-                searchRadiusNorm = searchNorm.coerceIn(patternNorm + 0.025f, 0.35f)
+                patternRadiusNorm = pat,
+                searchRadiusNorm = search
             )
         }
     }
 
     fun dragTrackerCenter(id: String, normX: Float, normY: Float) {
         val frame = _uiState.value.currentFrame
+        val cx = normX.coerceIn(0.02f, 0.98f)
+        val cy = normY.coerceIn(0.02f, 0.98f)
         updateTracker(id) { t ->
-            val existing = t.keyframes[frame]
-            val deltaX = normX - (existing?.x ?: normX)
-            val deltaY = normY - (existing?.y ?: normY)
+            val existing = com.example.export.LayerRenderer.interpolateOrGetKeyframe(t, frame)
+            val deltaX = cx - (existing?.x ?: cx)
+            val deltaY = cy - (existing?.y ?: cy)
             val shiftedQuad = existing?.planarCorners?.offsetBy(deltaX, deltaY)
             val reinterpolated = PathProcessor.applyManualCorrectionAndReinterpolate(
                 keyframes = t.keyframes,
                 editedFrame = frame,
-                newX = normX,
-                newY = normY,
+                newX = cx,
+                newY = cy,
                 newPlanarCorners = shiftedQuad
             )
             PathProcessor.applySmoothing(t.copy(keyframes = reinterpolated))
@@ -423,19 +444,21 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun dragPlanarCorner(id: String, cornerIndex: Int, normX: Float, normY: Float) {
         val frame = _uiState.value.currentFrame
+        val nx = normX.coerceIn(0.01f, 0.99f)
+        val ny = normY.coerceIn(0.01f, 0.99f)
         updateTracker(id) { t ->
-            val existing = t.keyframes[frame]
+            val existing = com.example.export.LayerRenderer.interpolateOrGetKeyframe(t, frame)
             val cx = existing?.x ?: 0.5f
             val cy = existing?.y ?: 0.5f
-            val r = t.patternRadiusNorm.coerceAtLeast(0.06f)
+            val r = t.patternRadiusNorm.coerceAtLeast(0.11f)
             val baseQuad = existing?.planarCorners ?: PlanarCorners(
                 cx - r, cy - r, cx + r, cy - r, cx + r, cy + r, cx - r, cy + r
             )
             val updatedQuad = when (cornerIndex) {
-                0 -> baseQuad.copy(topLeftX = normX, topLeftY = normY)
-                1 -> baseQuad.copy(topRightX = normX, topRightY = normY)
-                2 -> baseQuad.copy(bottomRightX = normX, bottomRightY = normY)
-                else -> baseQuad.copy(bottomLeftX = normX, bottomLeftY = normY)
+                0 -> baseQuad.copy(topLeftX = nx, topLeftY = ny)
+                1 -> baseQuad.copy(topRightX = nx, topRightY = ny)
+                2 -> baseQuad.copy(bottomRightX = nx, bottomRightY = ny)
+                else -> baseQuad.copy(bottomLeftX = nx, bottomLeftY = ny)
             }
             val (ncx, ncy) = updatedQuad.center()
             val reinterpolated = PathProcessor.applyManualCorrectionAndReinterpolate(

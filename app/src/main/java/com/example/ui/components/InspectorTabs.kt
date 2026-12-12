@@ -150,6 +150,7 @@ fun InspectorContentPanel(
     onResizeTrackerBoxes: (String, Float, Float) -> Unit,
     onClearTrackerPath: (String) -> Unit,
     onJumpNextRedFrame: (String) -> Unit,
+    onRecenterTracker: (String) -> Unit,
     onAddLayer: (LayerType) -> Unit,
     onPickImageForLayer: (String) -> Unit,
     onSelectLayer: (String) -> Unit,
@@ -187,7 +188,8 @@ fun InspectorContentPanel(
                 onChangeTrackerMode = onChangeTrackerMode,
                 onResizeTrackerBoxes = onResizeTrackerBoxes,
                 onClearTrackerPath = onClearTrackerPath,
-                onJumpNextRedFrame = onJumpNextRedFrame
+                onJumpNextRedFrame = onJumpNextRedFrame,
+                onRecenterTracker = onRecenterTracker
             )
 
             InspectorTab.LAYERS -> LayersTabContent(
@@ -239,7 +241,8 @@ private fun TrackerTabContent(
     onChangeTrackerMode: (String, TrackingMode) -> Unit,
     onResizeTrackerBoxes: (String, Float, Float) -> Unit,
     onClearTrackerPath: (String) -> Unit,
-    onJumpNextRedFrame: (String) -> Unit
+    onJumpNextRedFrame: (String) -> Unit,
+    onRecenterTracker: (String) -> Unit
 ) {
     // Tracker chips row
     Row(
@@ -354,7 +357,7 @@ private fun TrackerTabContent(
         label = "PATTERN BOX",
         valueText = "${(activeTracker.patternRadiusNorm * 200f).roundToInt()}%",
         value = activeTracker.patternRadiusNorm,
-        range = 0.02f..0.15f,
+        range = 0.025f..0.24f,
         onValueChange = { pat ->
             val search = maxOf(activeTracker.searchRadiusNorm, pat + 0.03f)
             onResizeTrackerBoxes(activeTracker.id, pat, search)
@@ -365,7 +368,7 @@ private fun TrackerTabContent(
         label = "SEARCH WINDOW",
         valueText = "${(activeTracker.searchRadiusNorm * 200f).roundToInt()}%",
         value = activeTracker.searchRadiusNorm,
-        range = (activeTracker.patternRadiusNorm + 0.025f)..0.35f,
+        range = (activeTracker.patternRadiusNorm + 0.03f)..0.42f,
         onValueChange = { search ->
             onResizeTrackerBoxes(activeTracker.id, activeTracker.patternRadiusNorm, search)
         }
@@ -374,18 +377,24 @@ private fun TrackerTabContent(
     // Path utility actions
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         val redCount = activeTracker.keyframes.values.count { it.isLowConfidence }
         SmallActionButton(
-            label = if (redCount > 0) "NEXT RED FRAME ($redCount)" else "NO RED FRAMES",
+            label = "CENTER",
+            enabled = true,
+            onClick = { onRecenterTracker(activeTracker.id) },
+            modifier = Modifier.weight(0.75f)
+        )
+        SmallActionButton(
+            label = if (redCount > 0) "NEXT RED ($redCount)" else "0 RED",
             enabled = redCount > 0,
             highlight = redCount > 0,
             onClick = { onJumpNextRedFrame(activeTracker.id) },
             modifier = Modifier.weight(1f)
         )
         SmallActionButton(
-            label = "CLEAR PATH (${activeTracker.keyframes.size}F)",
+            label = "CLEAR (${activeTracker.keyframes.size}F)",
             enabled = activeTracker.keyframes.size > 1,
             onClick = { onClearTrackerPath(activeTracker.id) },
             modifier = Modifier.weight(1f)
