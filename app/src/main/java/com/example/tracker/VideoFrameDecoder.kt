@@ -114,16 +114,17 @@ class VideoFrameDecoder(private val context: Context) {
             }
 
             val mmr = retriever ?: return@withLock null
+            val maxSrcDim = max(meta.width, meta.height)
             val rawBitmap: Bitmap? = try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && meta.width <= maxDecodeWidth) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && maxSrcDim <= maxDecodeWidth) {
                     mmr.getFrameAtIndex(clampedFrame)
                 } else {
                     val frameTimeUs = ((clampedFrame.toDouble() / meta.fps.toDouble()) * 1_000_000.0)
                         .roundToLong()
                         .coerceIn(0L, (meta.durationMs * 1000L).coerceAtLeast(0L))
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && meta.width > maxDecodeWidth) {
-                        val scale = maxDecodeWidth.toFloat() / meta.width.toFloat()
-                        val targetW = maxDecodeWidth
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && maxSrcDim > maxDecodeWidth) {
+                        val scale = maxDecodeWidth.toFloat() / maxSrcDim.toFloat()
+                        val targetW = (meta.width * scale).roundToInt().coerceAtLeast(1)
                         val targetH = (meta.height * scale).roundToInt().coerceAtLeast(1)
                         mmr.getScaledFrameAtTime(
                             frameTimeUs,
@@ -188,6 +189,40 @@ class VideoFrameDecoder(private val context: Context) {
             frameCache.put(frameIndex, bitmap)
         }
     }
+
+    /**
+     * Extracts lightweight filmstrip thumbnails across the clip using fast keyframe seeking (OPTION_CLOSEST_SYNC).
+     */
+    suspend fun extractFilmstripThumbnails(count: Int = 8, thumbMaxDim: Int = 112): List<Bitmap> =
+        withContext(Dispatchers.IO) {
+            decodeMutex.withLock {
+                val meta = currentMetadata ?: return@withLock emptyList()
+                val mmr = retriever ?: return@withLock emptyList()
+                val n = count.coerceIn(2, 14)
+                val aspect = meta.width.toFloat() / meta.height.toFloat().coerceAtLeast(1f)
+                val tw = if (aspect >= 1f) thumbMaxDim else (thumbMaxDim * aspect).roundToInt().coerceAtLeast(24)
+                val th = if (aspect >= 1f) (thumbMaxDim / aspect).roundToInt().coerceAtLeast(24) else thumbMaxDim
+                val thumbs = ArrayList<Bitmap>(n)
+                for (i in 0 until n) {
+                    val frac = if (n == 1) 0f else i.toFloat() / (n - 1).toFloat()
+                    val timeUs = (meta.durationMs * 1000.0 * frac).roundToLong()
+                        .coerceIn(0L, (meta.durationMs * 1000L).coerceAtLeast(0L))
+                    val bmp = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            mmr.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, tw, th)
+                        } else {
+                            mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                                val scaled = Bitmap.createScaledBitmap(raw, tw, th, false)
+                                if (scaled !== raw) raw.recycle()
+                                scaled
+                            }
+                        }
+                    }.getOrNull()
+                    if (bmp != null) thumbs.add(bmp)
+                }
+                thumbs
+            }
+        }
 
     fun clearCache() {
         frameCache.evictAll()
@@ -317,7 +352,7 @@ class SequentialFrameReader(
         while (!outputEos && safetyCounter < 400) {
             safetyCounter++
             if (!inputEos) {
-                val inIdx = mc.dequeueInputBuffer(4_000L)
+                val inIdx = mc.dequeueInputBuffer(1_500L)
                 if (inIdx >= 0) {
                     val inBuf = mc.getInputBuffer(inIdx)
                     if (inBuf != null) {
@@ -333,7 +368,7 @@ class SequentialFrameReader(
                 }
             }
 
-            val outIdx = mc.dequeueOutputBuffer(bufferInfo, 6_000L)
+            val outIdx = mc.dequeueOutputBuffer(bufferInfo, 2_500L)
             if (outIdx >= 0) {
                 val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                 if (isEos) outputEos = true

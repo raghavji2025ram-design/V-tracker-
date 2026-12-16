@@ -23,9 +23,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FaceRetouchingNatural
@@ -38,6 +41,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -50,6 +54,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,10 +64,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.export.VideoExporter
 import com.example.models.AttachedLayer
+import com.example.models.AutoFrameSuggestion
 import com.example.models.EngineSettings
 import com.example.models.ExportStatus
 import com.example.models.FramingAspect
@@ -86,38 +94,84 @@ import kotlin.math.roundToInt
 fun InspectorTabBar(
     selectedTab: InspectorTab,
     isExpanded: Boolean,
+    isCameraTrackActive: Boolean = false,
+    isAutoFrameActive: Boolean = false,
+    isStabilizeActive: Boolean = false,
+    onCollapseClick: (() -> Unit)? = null,
     onSelectTab: (InspectorTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .appleGlassSurface(shape = RoundedCornerShape(50))
-            .padding(4.dp)
-            .height(44.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .appleGlassSurface(shape = RoundedCornerShape(22.dp))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isExpanded && onCollapseClick != null) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(EditorColors.SurfaceElevated)
+                    .border(1.dp, EditorColors.BorderHairline, CircleShape)
+                    .clickable(onClick = onCollapseClick)
+                    .testTag("dock_collapse_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronLeft,
+                    contentDescription = "Collapse Tool Drawer",
+                    tint = EditorColors.TextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
         InspectorTab.entries.forEach { tab ->
             val selected = isExpanded && tab == selectedTab
+            val featureEngaged = when (tab) {
+                InspectorTab.TRACKER -> isCameraTrackActive
+                InspectorTab.FRAMING -> isAutoFrameActive
+                InspectorTab.SMOOTH -> isStabilizeActive
+                else -> false
+            }
             val icon = when (tab) {
                 InspectorTab.TRACKER -> Icons.Outlined.CenterFocusWeak
+                InspectorTab.FRAMING -> Icons.Outlined.CropFree
+                InspectorTab.SMOOTH -> Icons.Outlined.Vibration
                 InspectorTab.LAYERS -> Icons.Outlined.Layers
-                InspectorTab.SMOOTH -> Icons.Outlined.Tune
                 InspectorTab.EXPORT -> Icons.Outlined.FileDownload
             }
+            val shortLabel = when (tab) {
+                InspectorTab.TRACKER -> "Track"
+                InspectorTab.FRAMING -> "Auto-Frame"
+                InspectorTab.SMOOTH -> "Stabilize"
+                InspectorTab.LAYERS -> "Effects"
+                InspectorTab.EXPORT -> "Export"
+            }
+            val tint = when {
+                selected || featureEngaged -> EditorColors.TrackGreen
+                else -> EditorColors.TextSecondary
+            }
+
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(if (selected) EditorColors.AmberTint else Color.Transparent)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        when {
+                            selected -> EditorColors.TrackGreenTint
+                            else -> Color.Transparent
+                        }
+                    )
                     .then(
                         if (selected) {
-                            Modifier.border(1.dp, AppleGlassBrushes.amberRim, CircleShape)
-                        } else {
-                            Modifier
-                        }
+                            Modifier.border(1.dp, EditorColors.TrackGreen.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        } else Modifier
                     )
                     .clickable { onSelectTab(tab) }
                     .testTag("tab_${tab.name.lowercase()}"),
@@ -127,13 +181,20 @@ fun InspectorTabBar(
                 Icon(
                     imageVector = icon,
                     contentDescription = tab.label,
-                    tint = if (selected) EditorColors.Amber else EditorColors.TextSecondary,
-                    modifier = Modifier.size(17.dp)
+                    tint = tint,
+                    modifier = Modifier.size(19.dp)
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = tab.label.uppercase(),
-                    style = EditorMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (selected) EditorColors.Amber else EditorColors.TextSecondary
+                    text = shortLabel,
+                    style = EditorTypography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = if (selected || featureEngaged) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = tint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -153,6 +214,7 @@ fun InspectorContentPanel(
     selectedLayerId: String?,
     framing: FramingSettings,
     settings: EngineSettings,
+    autoFrameSuggestions: List<AutoFrameSuggestion>,
     exportStatus: ExportStatus,
     onCollapsePanel: (() -> Unit)? = null,
     onAddTracker: () -> Unit,
@@ -172,9 +234,12 @@ fun InspectorContentPanel(
     onDeleteLayer: (String) -> Unit,
     onChangeSmoothing: (String, SmoothingMethod, Float) -> Unit,
     onTogglePreviewStabilized: (Boolean) -> Unit,
+    onToggleStabilizeQuick: () -> Unit,
     onSetFramingAspect: (FramingAspect) -> Unit,
     onUpdateFraming: ((FramingSettings) -> FramingSettings) -> Unit,
     onResetFraming: () -> Unit,
+    onApplyAutoFrameSuggestion: (AutoFrameSuggestion) -> Unit,
+    onScanSuggestions: () -> Unit,
     onExportVideo: () -> Unit,
     onCancelExport: () -> Unit,
     onExportJson: () -> Unit,
@@ -190,7 +255,7 @@ fun InspectorContentPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .appleGlassSurface(shape = RoundedCornerShape(26.dp))
+            .appleGlassSurface(shape = RoundedCornerShape(22.dp))
     ) {
         if (onCollapsePanel != null) {
             Row(
@@ -205,7 +270,7 @@ fun InspectorContentPanel(
                 Text(
                     text = selectedTab.label.uppercase(),
                     style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = EditorColors.Amber
+                    color = EditorColors.TrackGreen
                 )
                 Box(
                     modifier = Modifier
@@ -247,6 +312,29 @@ fun InspectorContentPanel(
                     onRecenterTracker = onRecenterTracker
                 )
 
+                InspectorTab.FRAMING -> AutoFrameTabContent(
+                    metadata = metadata,
+                    activeTracker = activeTracker,
+                    framing = framing,
+                    autoFrameSuggestions = autoFrameSuggestions,
+                    onSetFramingAspect = onSetFramingAspect,
+                    onUpdateFraming = onUpdateFraming,
+                    onResetFraming = onResetFraming,
+                    onApplyAutoFrameSuggestion = onApplyAutoFrameSuggestion,
+                    onScanSuggestions = onScanSuggestions
+                )
+
+                InspectorTab.SMOOTH -> StabilizeAndSmoothTabContent(
+                    metadata = metadata,
+                    activeTracker = activeTracker,
+                    framing = framing,
+                    previewStabilized = settings.previewStabilized,
+                    onChangeSmoothing = onChangeSmoothing,
+                    onTogglePreviewStabilized = onTogglePreviewStabilized,
+                    onToggleStabilizeQuick = onToggleStabilizeQuick,
+                    onUpdateFraming = onUpdateFraming
+                )
+
                 InspectorTab.LAYERS -> LayersTabContent(
                     trackers = trackers,
                     activeTracker = activeTracker,
@@ -257,18 +345,6 @@ fun InspectorContentPanel(
                     onSelectLayer = onSelectLayer,
                     onUpdateLayer = onUpdateLayer,
                     onDeleteLayer = onDeleteLayer
-                )
-
-                InspectorTab.SMOOTH -> FramingAndSmoothTabContent(
-                    metadata = metadata,
-                    activeTracker = activeTracker,
-                    framing = framing,
-                    previewStabilized = settings.previewStabilized,
-                    onChangeSmoothing = onChangeSmoothing,
-                    onTogglePreviewStabilized = onTogglePreviewStabilized,
-                    onSetFramingAspect = onSetFramingAspect,
-                    onUpdateFraming = onUpdateFraming,
-                    onResetFraming = onResetFraming
                 )
 
                 InspectorTab.EXPORT -> ExportTabContent(
@@ -725,32 +801,111 @@ private fun LayersTabContent(
 }
 
 @Composable
-private fun FramingAndSmoothTabContent(
+private fun AutoFrameTabContent(
     metadata: VideoMetadata?,
     activeTracker: TrackerInstance?,
     framing: FramingSettings,
-    previewStabilized: Boolean,
-    onChangeSmoothing: (String, SmoothingMethod, Float) -> Unit,
-    onTogglePreviewStabilized: (Boolean) -> Unit,
+    autoFrameSuggestions: List<AutoFrameSuggestion>,
     onSetFramingAspect: (FramingAspect) -> Unit,
     onUpdateFraming: ((FramingSettings) -> FramingSettings) -> Unit,
-    onResetFraming: () -> Unit
+    onResetFraming: () -> Unit,
+    onApplyAutoFrameSuggestion: (AutoFrameSuggestion) -> Unit,
+    onScanSuggestions: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("DYNAMIC FRAMING", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.Amber)
-        Text(
-            text = "RESET",
-            style = EditorMonoStyle.copy(fontSize = 9.5.sp),
-            color = EditorColors.TextSecondary,
+        Text("AUTO-FRAME SUGGESTIONS", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TrackGreen)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .appleGlassPill(shape = CircleShape, highlighted = true)
+                    .clickable(enabled = metadata != null, onClick = onScanSuggestions)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                    .testTag("tab_scan_suggestions_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = EditorColors.TrackGreen, modifier = Modifier.size(12.dp))
+                Text("SCAN", style = EditorMonoStyle.copy(fontSize = 9.5.sp), color = EditorColors.TrackGreen)
+            }
+            Text(
+                text = "RESET",
+                style = EditorMonoStyle.copy(fontSize = 9.5.sp),
+                color = EditorColors.TextSecondary,
+                modifier = Modifier
+                    .appleGlassPill(shape = CircleShape)
+                    .clickable(onClick = onResetFraming)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                    .testTag("reset_framing_button")
+            )
+        }
+    }
+
+    if (autoFrameSuggestions.isNotEmpty()) {
+        Row(
             modifier = Modifier
-                .appleGlassPill(shape = CircleShape)
-                .clickable(onClick = onResetFraming)
-                .padding(horizontal = 9.dp, vertical = 3.dp)
-                .testTag("reset_framing_button")
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            autoFrameSuggestions.forEach { sug ->
+                val isApplied = framing.autoFrameFollow && framing.aspect == sug.suggestedAspect
+                Column(
+                    modifier = Modifier
+                        .width(142.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isApplied) EditorColors.TrackGreenTint else EditorColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (isApplied) EditorColors.TrackGreen else EditorColors.BorderHairline,
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable(enabled = metadata != null) { onApplyAutoFrameSuggestion(sug) }
+                        .padding(10.dp)
+                        .testTag("card_suggestion_${sug.id}"),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = sug.suggestedAspect.shortLabel,
+                            style = EditorMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            color = EditorColors.TrackGreen
+                        )
+                        Text(
+                            text = "${(sug.confidence * 100).roundToInt()}%",
+                            style = EditorMonoStyle.copy(fontSize = 9.sp),
+                            color = EditorColors.TextSecondary
+                        )
+                    }
+                    Text(
+                        text = sug.title,
+                        style = EditorTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = EditorColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = sug.subtitle,
+                        style = EditorTypography.bodySmall.copy(fontSize = 10.sp),
+                        color = EditorColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    } else {
+        Text(
+            text = "Tap SCAN to detect faces/subjects and generate smart crop suggestions.",
+            style = EditorTypography.bodySmall,
+            color = EditorColors.TextMuted
         )
     }
 
@@ -763,20 +918,21 @@ private fun FramingAndSmoothTabContent(
     ) {
         FramingAspect.entries.forEach { aspect ->
             val selected = aspect == framing.aspect
+            val chipText = if (aspect == FramingAspect.ORIGINAL) "ORIG" else aspect.shortLabel
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(CircleShape)
-                    .background(if (selected) EditorColors.Amber else Color.Transparent)
+                    .background(if (selected) EditorColors.TrackGreen else Color.Transparent)
                     .clickable { onSetFramingAspect(aspect) }
                     .padding(vertical = 6.dp)
                     .testTag("aspect_${aspect.name.lowercase()}"),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = aspect.shortLabel,
+                    text = chipText,
                     style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (selected) EditorColors.AmberTextOn else EditorColors.TextSecondary
+                    color = if (selected) Color(0xFF071A0E) else EditorColors.TextSecondary
                 )
             }
         }
@@ -813,6 +969,40 @@ private fun FramingAndSmoothTabContent(
             onValueChange = { h -> onUpdateFraming { it.copy(autoFrameHeadroomY = h) } }
         )
     }
+}
+
+@Composable
+private fun StabilizeAndSmoothTabContent(
+    metadata: VideoMetadata?,
+    activeTracker: TrackerInstance?,
+    framing: FramingSettings,
+    previewStabilized: Boolean,
+    onChangeSmoothing: (String, SmoothingMethod, Float) -> Unit,
+    onTogglePreviewStabilized: (Boolean) -> Unit,
+    onToggleStabilizeQuick: () -> Unit,
+    onUpdateFraming: ((FramingSettings) -> FramingSettings) -> Unit
+) {
+    val isStabilizeMode = activeTracker?.mode == TrackingMode.STABILIZE
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("STABILIZATION & SMOOTHING", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TrackGreen)
+        Text(
+            text = if (isStabilizeMode) "STABILIZE: ON" else "ENABLE STABILIZE",
+            style = EditorMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+            color = if (isStabilizeMode) Color(0xFF071A0E) else EditorColors.TrackGreen,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (isStabilizeMode) EditorColors.TrackGreen else EditorColors.TrackGreenTint)
+                .border(1.dp, EditorColors.TrackGreen, CircleShape)
+                .clickable(enabled = activeTracker != null, onClick = onToggleStabilizeQuick)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .testTag("toggle_stabilize_mode_button")
+        )
+    }
 
     CompactSwitchRow(
         label = "PREVIEW STABILIZE / FRAMING",
@@ -821,21 +1011,20 @@ private fun FramingAndSmoothTabContent(
         onCheckedChange = onTogglePreviewStabilized
     )
 
-    if (activeTracker?.mode == TrackingMode.STABILIZE) {
-        CompactProSlider(
-            label = "STABILIZE STRENGTH",
-            valueText = "${(framing.stabilizeStrength * 100f).roundToInt()}%",
-            value = framing.stabilizeStrength,
-            range = 0f..1f,
-            onValueChange = { s -> onUpdateFraming { it.copy(stabilizeStrength = s) } }
-        )
-        CompactSwitchRow(
-            label = "STABILIZE EDGE AUTO-ZOOM",
-            checked = framing.stabilizeAutoZoom,
-            testTag = "stabilize_auto_zoom_switch",
-            onCheckedChange = { az -> onUpdateFraming { it.copy(stabilizeAutoZoom = az) } }
-        )
-    }
+    CompactProSlider(
+        label = "STABILIZE STRENGTH",
+        valueText = "${(framing.stabilizeStrength * 100f).roundToInt()}%",
+        value = framing.stabilizeStrength,
+        range = 0f..1f,
+        onValueChange = { s -> onUpdateFraming { it.copy(stabilizeStrength = s) } }
+    )
+
+    CompactSwitchRow(
+        label = "STABILIZE EDGE AUTO-ZOOM",
+        checked = framing.stabilizeAutoZoom,
+        testTag = "stabilize_auto_zoom_switch",
+        onCheckedChange = { az -> onUpdateFraming { it.copy(stabilizeAutoZoom = az) } }
+    )
 
     if (activeTracker != null) {
         Text("PATH SMOOTHING", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary)
@@ -852,7 +1041,7 @@ private fun FramingAndSmoothTabContent(
                     modifier = Modifier
                         .weight(1f)
                         .clip(CircleShape)
-                        .background(if (selected) EditorColors.Amber else Color.Transparent)
+                        .background(if (selected) EditorColors.TrackGreen else Color.Transparent)
                         .clickable { onChangeSmoothing(activeTracker.id, method, activeTracker.smoothingStrength) }
                         .padding(vertical = 7.dp)
                         .testTag("smooth_${method.name.lowercase()}"),
@@ -861,7 +1050,7 @@ private fun FramingAndSmoothTabContent(
                     Text(
                         text = method.label.uppercase(),
                         style = EditorMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (selected) EditorColors.AmberTextOn else EditorColors.TextSecondary
+                        color = if (selected) Color(0xFF071A0E) else EditorColors.TextSecondary
                     )
                 }
             }
@@ -891,7 +1080,7 @@ private fun FramingAndSmoothTabContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("MEAN JITTER SUPPRESSED", style = EditorMonoStyle.copy(fontSize = 10.sp), color = EditorColors.TextSecondary)
-            Text(String.format("%.2f px", avgDeltaPx), style = EditorMonoStyle, color = EditorColors.ConfidenceHigh)
+            Text(String.format("%.2f px", avgDeltaPx), style = EditorMonoStyle, color = EditorColors.TrackGreen)
         }
     }
 }

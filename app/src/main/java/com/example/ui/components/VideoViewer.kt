@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.export.LayerRenderer
 import com.example.models.AttachedLayer
+import com.example.models.AutoFrameSuggestion
 import com.example.models.EngineSettings
 import com.example.models.FramingAspect
 import com.example.models.FramingSettings
@@ -98,6 +99,7 @@ fun VideoViewer(
     layers: List<AttachedLayer>,
     settings: EngineSettings,
     framing: FramingSettings,
+    autoFrameSuggestions: List<AutoFrameSuggestion> = emptyList(),
     zoomScale: Float,
     panOffset: Offset,
     onZoomPanChange: (Float, Offset) -> Unit,
@@ -197,6 +199,7 @@ fun VideoViewer(
         val planarPath = remember { Path() }
         val trailDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) }
         val searchDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 6f)) }
+        val autoFrameDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(14f, 10f)) }
 
         Box(
             modifier = Modifier
@@ -433,17 +436,49 @@ fun VideoViewer(
 
                 // Subtle rounded frame outline around active output aspect canvas
                 drawRoundRect(
-                    color = if (framing.aspect != FramingAspect.ORIGINAL) EditorColors.Amber.copy(alpha = 0.60f) else EditorColors.BorderHairline,
+                    color = if (framing.aspect != FramingAspect.ORIGINAL) EditorColors.TrackGreen.copy(alpha = 0.72f) else EditorColors.BorderHairline,
                     topLeft = Offset(left, top),
                     size = Size(dispW, dispH),
                     cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = if (framing.aspect != FramingAspect.ORIGINAL) 1.5.dp.toPx() else 1.dp.toPx())
                 )
 
                 val minDisp = min(viewport.srcWidth, viewport.srcHeight) * viewport.uniformScale
                 fun mapPt(nx: Float, ny: Float): Offset {
                     val (cx, cy) = viewport.sourceNormToCanvas(nx, ny)
                     return Offset(left + cx, top + cy)
+                }
+
+                // Bright green dashed Auto-Frame suggestion overlay when viewing Original frame
+                if (framing.aspect == FramingAspect.ORIGINAL &&
+                    (framing.autoFrameFollow || selectedTracker?.mode == TrackingMode.AUTO_FRAME || autoFrameSuggestions.isNotEmpty())
+                ) {
+                    val topSuggestion = autoFrameSuggestions.firstOrNull()
+                    val previewAspect = topSuggestion?.suggestedAspect?.ratio ?: (9f / 16f)
+                    val srcAspect = metadata.width.toFloat() / metadata.height.toFloat().coerceAtLeast(1f)
+                    val selKf = selectedTracker?.let { LayerRenderer.interpolateOrGetKeyframe(it, currentFrame) }
+                    val targetX = selKf?.smoothX ?: topSuggestion?.xNorm ?: 0.5f
+                    val targetY = (selKf?.smoothY ?: topSuggestion?.yNorm ?: 0.45f) - framing.autoFrameHeadroomY
+                    val z = framing.zoom.coerceIn(1f, 3f)
+                    val cropW: Float
+                    val cropH: Float
+                    if (previewAspect < srcAspect) {
+                        cropH = (1f / z).coerceIn(0.2f, 0.96f)
+                        cropW = ((previewAspect / srcAspect) / z).coerceIn(0.15f, 0.96f)
+                    } else {
+                        cropW = (1f / z).coerceIn(0.2f, 0.96f)
+                        cropH = ((srcAspect / previewAspect) / z).coerceIn(0.15f, 0.96f)
+                    }
+                    val cx = targetX.coerceIn(cropW * 0.5f, 1f - cropW * 0.5f)
+                    val cy = targetY.coerceIn(cropH * 0.5f, 1f - cropH * 0.5f)
+                    val pTl = mapPt(cx - cropW * 0.5f, cy - cropH * 0.5f)
+                    val pBr = mapPt(cx + cropW * 0.5f, cy + cropH * 0.5f)
+                    drawRect(
+                        color = EditorColors.TrackGreen.copy(alpha = 0.92f),
+                        topLeft = pTl,
+                        size = Size((pBr.x - pTl.x).coerceAtLeast(1f), (pBr.y - pTl.y).coerceAtLeast(1f)),
+                        style = Stroke(width = 2.dp.toPx(), pathEffect = autoFrameDashEffect)
+                    )
                 }
 
                 trackers.forEach { t ->
@@ -724,13 +759,13 @@ private fun DrawScope.drawPointTrackerReticle(
     isLowConfidence: Boolean
 ) {
     val activeColor = if (isLowConfidence) EditorColors.ConfidenceLow else color
-    val alpha = if (isSelected) 1f else 0.6f
+    val alpha = if (isSelected) 1f else 0.65f
 
     if (showSearchBox) {
         val searchRectTopLeft = Offset(center.x - searchHalfPx, center.y - searchHalfPx)
         val searchSize = Size(searchHalfPx * 2f, searchHalfPx * 2f)
         drawRoundRect(
-            color = activeColor.copy(alpha = alpha * 0.50f),
+            color = activeColor.copy(alpha = alpha * 0.40f),
             topLeft = searchRectTopLeft,
             size = searchSize,
             cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
@@ -754,23 +789,40 @@ private fun DrawScope.drawPointTrackerReticle(
     val patSize = Size(patternHalfPx * 2f, patternHalfPx * 2f)
     val patCorner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
     drawRoundRect(
-        color = activeColor.copy(alpha = if (isSelected) 0.09f else 0.03f),
+        color = activeColor.copy(alpha = if (isSelected) 0.06f else 0.02f),
         topLeft = patTopLeft,
         size = patSize,
         cornerRadius = patCorner
     )
     drawRoundRect(
-        color = activeColor.copy(alpha = alpha),
+        color = activeColor.copy(alpha = alpha * 0.72f),
         topLeft = patTopLeft,
         size = patSize,
         cornerRadius = patCorner,
-        style = Stroke(width = if (isSelected) 1.8.dp.toPx() else 1.dp.toPx())
+        style = Stroke(width = if (isSelected) 1.4.dp.toPx() else 1.dp.toPx())
     )
 
-    val arm = 8.dp.toPx()
-    drawLine(activeColor.copy(alpha = alpha), Offset(center.x - arm, center.y), Offset(center.x + arm, center.y), 1.4.dp.toPx())
-    drawLine(activeColor.copy(alpha = alpha), Offset(center.x, center.y - arm), Offset(center.x, center.y + arm), 1.4.dp.toPx())
-    drawCircle(activeColor.copy(alpha = alpha), radius = 3.dp.toPx(), center = center)
+    // Trackit-style 4-pill crosshair reticle + crisp white-rimmed center dot
+    val pillLong = 10.dp.toPx()
+    val pillShort = 4.5.dp.toPx()
+    val pillOffset = 8.dp.toPx()
+    val pillCorner = CornerRadius(pillShort * 0.5f, pillShort * 0.5f)
+    val reticleColor = if (isLowConfidence) EditorColors.ConfidenceLow else EditorColors.TrackGreen
+
+    fun drawReticlePill(topLeft: Offset, size: Size) {
+        drawRoundRect(color = Color.White, topLeft = Offset(topLeft.x - 1f, topLeft.y - 1f), size = Size(size.width + 2f, size.height + 2f), cornerRadius = pillCorner)
+        drawRoundRect(color = reticleColor.copy(alpha = alpha), topLeft = topLeft, size = size, cornerRadius = pillCorner)
+    }
+
+    // Top, Bottom, Left, Right pills
+    drawReticlePill(Offset(center.x - pillShort * 0.5f, center.y - pillOffset - pillLong), Size(pillShort, pillLong))
+    drawReticlePill(Offset(center.x - pillShort * 0.5f, center.y + pillOffset), Size(pillShort, pillLong))
+    drawReticlePill(Offset(center.x - pillOffset - pillLong, center.y - pillShort * 0.5f), Size(pillLong, pillShort))
+    drawReticlePill(Offset(center.x + pillOffset, center.y - pillShort * 0.5f), Size(pillLong, pillShort))
+
+    // Center white-rimmed dot
+    drawCircle(Color.White, radius = 4.2.dp.toPx(), center = center)
+    drawCircle(reticleColor.copy(alpha = alpha), radius = 3.dp.toPx(), center = center)
 
     if (isSelected) {
         val pr = 5.5.dp.toPx()

@@ -186,7 +186,9 @@ object VideoExporter {
                 (srcW * scale).roundToInt() to (srcH * scale).roundToInt()
             }
             FramingAspect.VERTICAL_9_16 -> 720 to 1280
+            FramingAspect.PORTRAIT_4_5 -> 720 to 896
             FramingAspect.SQUARE_1_1 -> 1080 to 1080
+            FramingAspect.LANDSCAPE_16_9 -> 1280 to 720
         }
         val alignedW = ((rawW.coerceAtLeast(64)) / 16) * 16
         val alignedH = ((rawH.coerceAtLeast(64)) / 16) * 16

@@ -15,9 +15,11 @@ enum class TrackingMode(val label: String, val shortLabel: String) {
 }
 
 enum class FramingAspect(val label: String, val shortLabel: String, val ratio: Float?) {
-    ORIGINAL("Original", "ORIG", null),
+    ORIGINAL("Original", "Original", null),
     VERTICAL_9_16("Reels 9:16", "9:16", 9f / 16f),
-    SQUARE_1_1("Square 1:1", "1:1", 1f)
+    PORTRAIT_4_5("Portrait 4:5", "4:5", 4f / 5f),
+    SQUARE_1_1("Square 1:1", "1:1", 1f),
+    LANDSCAPE_16_9("Wide 16:9", "16:9", 16f / 9f)
 }
 
 enum class TrackDirection {
@@ -40,9 +42,10 @@ enum class LayerType(val label: String) {
 }
 
 enum class InspectorTab(val label: String) {
-    TRACKER("Tracker"),
-    LAYERS("Layers"),
-    SMOOTH("Frame"),
+    TRACKER("Camera Tracking"),
+    FRAMING("Auto-Frame"),
+    SMOOTH("Stabilization"),
+    LAYERS("Effects"),
     EXPORT("Export")
 }
 
@@ -154,6 +157,20 @@ data class FramingSettings(
     val autoFrameHeadroomY: Float = -0.04f, // Slightly upper-center for faces
     val stabilizeStrength: Float = 0.85f,
     val stabilizeAutoZoom: Boolean = true
+)
+
+data class AutoFrameSuggestion(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val xNorm: Float,
+    val yNorm: Float,
+    val radiusNorm: Float,
+    val suggestedAspect: FramingAspect,
+    val suggestedZoom: Float,
+    val suggestedHeadroomY: Float,
+    val confidence: Float,
+    val isFace: Boolean
 )
 
 data class EngineSettings(

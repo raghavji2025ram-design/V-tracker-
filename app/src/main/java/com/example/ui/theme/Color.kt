@@ -31,6 +31,11 @@ object EditorColors {
     val AmberTint = Color(0xFF2A2112)
     val AmberTextOn = Color(0xFF111113)
 
+    // Vibrant Trackit-style neon green for tracking reticles, auto-frame crop & active tools
+    val TrackGreen = Color(0xFF22E55E)
+    val TrackGreenDark = Color(0xFF16A34A)
+    val TrackGreenTint = Color(0xFF122619)
+
     // Semantic confidence & alert tones
     val ConfidenceHigh = Color(0xFF34D399)
     val ConfidenceMid = Color(0xFFF59E0B)
@@ -39,10 +44,10 @@ object EditorColors {
 
     // Multi-tracker overlay colors (distinct, high-contrast on footage)
     val TrackerPalette = listOf(
-        Color(0xFFF59E0B), // Amber
+        Color(0xFF22E55E), // Track Green
         Color(0xFF22D3EE), // Cyan
+        Color(0xFFF59E0B), // Amber
         Color(0xFFFB7185), // Coral
-        Color(0xFFA3E635), // Lime
         Color(0xFF38BDF8), // Sky
         Color(0xFFFBBF24)  // Gold
     )

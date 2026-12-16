@@ -14,6 +14,7 @@ import com.example.export.DataExporter
 import com.example.export.LayerRenderer
 import com.example.export.VideoExporter
 import com.example.models.AttachedLayer
+import com.example.models.AutoFrameSuggestion
 import com.example.models.EngineSettings
 import com.example.models.ExportStatus
 import com.example.models.FramingAspect
@@ -82,7 +83,11 @@ data class EditorUiState(
     val zoomScale: Float = 1f,
     val panOffset: Offset = Offset.Zero,
     val showSettingsSheet: Boolean = false,
-    val statusBannerMessage: String? = null
+    val statusBannerMessage: String? = null,
+    val filmstripThumbnails: List<Bitmap> = emptyList(),
+    val autoFrameSuggestions: List<AutoFrameSuggestion> = emptyList(),
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false
 )
 
 class TrackerViewModel(application: Application) : AndroidViewModel(application) {
@@ -101,7 +106,20 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     private var trackingJob: Job? = null
     private var exportJob: Job? = null
     private var frameLoadJob: Job? = null
+    private var metadataAuxJob: Job? = null
     @Volatile private var pendingScrubFrame: Int = -1
+
+    private data class EditorSnapshot(
+        val trackers: List<TrackerInstance>,
+        val selectedTrackerId: String?,
+        val framing: FramingSettings,
+        val layers: List<AttachedLayer>,
+        val inFrame: Int,
+        val outFrame: Int
+    )
+
+    private val undoStack = ArrayDeque<EditorSnapshot>()
+    private val redoStack = ArrayDeque<EditorSnapshot>()
 
     init {
         restoreLastSessionIfAvailable()
@@ -123,6 +141,8 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                     } else l
                 }
 
+                undoStack.clear()
+                redoStack.clear()
                 _uiState.update {
                     it.copy(
                         metadata = meta,
@@ -136,9 +156,12 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                         selectedLayerId = hydratedLayers.firstOrNull()?.id,
                         framing = saved.framing,
                         settings = saved.settings,
+                        canUndo = false,
+                        canRedo = false,
                         statusBannerMessage = "Session restored (${saved.trackers.sumOf { t -> t.keyframes.size }} keyframes)"
                     )
                 }
+                refreshFilmstripAndSuggestions(bmp)
             }
         }
     }
@@ -178,6 +201,8 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 onSuccess = { meta ->
                     val firstBmp = decoder.getFrame(0)
                     val initialTracker = createDefaultTracker(0, 0)
+                    undoStack.clear()
+                    redoStack.clear()
                     _uiState.update {
                         it.copy(
                             metadata = meta,
@@ -194,10 +219,15 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                             zoomScale = 1f,
                             panOffset = Offset.Zero,
                             isLoadingClip = false,
+                            filmstripThumbnails = emptyList(),
+                            autoFrameSuggestions = emptyList(),
+                            canUndo = false,
+                            canRedo = false,
                             statusBannerMessage = "Loaded ${meta.displayName} (${meta.width}x${meta.height})"
                         )
                     }
                     saveCheckpoint()
+                    refreshFilmstripAndSuggestions(firstBmp)
                 },
                 onFailure = { err ->
                     _uiState.update {
@@ -208,6 +238,20 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             )
+        }
+    }
+
+    private fun refreshFilmstripAndSuggestions(seedBitmap: Bitmap?) {
+        metadataAuxJob?.cancel()
+        metadataAuxJob = viewModelScope.launch {
+            if (seedBitmap != null && !seedBitmap.isRecycled) {
+                val suggestions = withContext(Dispatchers.Default) {
+                    SubjectDetector.generateAutoFrameSuggestions(seedBitmap)
+                }
+                _uiState.update { it.copy(autoFrameSuggestions = suggestions) }
+            }
+            val thumbs = decoder.extractFilmstripThumbnails(count = 8, thumbMaxDim = 112)
+            _uiState.update { it.copy(filmstripThumbnails = thumbs) }
         }
     }
 
@@ -414,7 +458,88 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(isInspectorExpanded = !it.isInspectorExpanded) }
     }
 
+    fun pushUndoSnapshot() {
+        val s = _uiState.value
+        if (s.metadata == null) return
+        val snap = EditorSnapshot(
+            trackers = s.trackers,
+            selectedTrackerId = s.selectedTrackerId,
+            framing = s.framing,
+            layers = s.layers,
+            inFrame = s.inFrame,
+            outFrame = s.outFrame
+        )
+        if (undoStack.lastOrNull() == snap) return
+        undoStack.addLast(snap)
+        if (undoStack.size > 25) undoStack.removeFirst()
+        redoStack.clear()
+        _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false) }
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val cur = _uiState.value
+        val currentSnap = EditorSnapshot(
+            trackers = cur.trackers,
+            selectedTrackerId = cur.selectedTrackerId,
+            framing = cur.framing,
+            layers = cur.layers,
+            inFrame = cur.inFrame,
+            outFrame = cur.outFrame
+        )
+        val prev = undoStack.removeLast()
+        redoStack.addLast(currentSnap)
+        if (redoStack.size > 25) redoStack.removeFirst()
+        _haptics.tryEmit(HapticCue.FRAME_STEP)
+        _uiState.update {
+            it.copy(
+                trackers = prev.trackers,
+                selectedTrackerId = prev.selectedTrackerId,
+                framing = prev.framing,
+                layers = prev.layers,
+                inFrame = prev.inFrame,
+                outFrame = prev.outFrame,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusBannerMessage = "Undo applied"
+            )
+        }
+        saveCheckpoint()
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val cur = _uiState.value
+        val currentSnap = EditorSnapshot(
+            trackers = cur.trackers,
+            selectedTrackerId = cur.selectedTrackerId,
+            framing = cur.framing,
+            layers = cur.layers,
+            inFrame = cur.inFrame,
+            outFrame = cur.outFrame
+        )
+        val next = redoStack.removeLast()
+        undoStack.addLast(currentSnap)
+        if (undoStack.size > 25) undoStack.removeFirst()
+        _haptics.tryEmit(HapticCue.FRAME_STEP)
+        _uiState.update {
+            it.copy(
+                trackers = next.trackers,
+                selectedTrackerId = next.selectedTrackerId,
+                framing = next.framing,
+                layers = next.layers,
+                inFrame = next.inFrame,
+                outFrame = next.outFrame,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusBannerMessage = "Redo applied"
+            )
+        }
+        saveCheckpoint()
+    }
+
     fun setFramingAspect(aspect: FramingAspect) {
+        pushUndoSnapshot()
         _uiState.update {
             it.copy(
                 framing = it.framing.copy(aspect = aspect),
@@ -430,6 +555,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun resetFraming() {
+        pushUndoSnapshot()
         _uiState.update {
             it.copy(
                 framing = FramingSettings(),
@@ -441,6 +567,86 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         saveCheckpoint()
     }
 
+    fun scanAutoFrameSuggestions() {
+        val bmp = _uiState.value.currentFrameBitmap ?: return
+        viewModelScope.launch {
+            val suggestions = withContext(Dispatchers.Default) {
+                SubjectDetector.generateAutoFrameSuggestions(bmp)
+            }
+            _haptics.tryEmit(HapticCue.MARKER_SET)
+            _uiState.update {
+                it.copy(
+                    autoFrameSuggestions = suggestions,
+                    statusBannerMessage = "Found ${suggestions.size} Auto-Frame suggestions"
+                )
+            }
+        }
+    }
+
+    fun applyAutoFrameSuggestion(suggestion: AutoFrameSuggestion) {
+        val state = _uiState.value
+        val frame = state.currentFrame
+        pushUndoSnapshot()
+        val activeId = state.selectedTrackerId ?: state.trackers.firstOrNull()?.id
+        val updatedTrackers = if (activeId == null) {
+            val t = createDefaultTracker(0, frame, suggestion.xNorm, suggestion.yNorm).copy(
+                mode = TrackingMode.AUTO_FRAME,
+                patternRadiusNorm = suggestion.radiusNorm,
+                searchRadiusNorm = max(suggestion.radiusNorm * 2.5f, suggestion.radiusNorm + 0.05f)
+            )
+            listOf(t)
+        } else {
+            state.trackers.map { t ->
+                if (t.id != activeId) t else {
+                    val updatedKfs = PathProcessor.applyManualCorrectionAndReinterpolate(
+                        keyframes = t.keyframes,
+                        editedFrame = frame,
+                        newX = suggestion.xNorm,
+                        newY = suggestion.yNorm,
+                        newPlanarCorners = null
+                    )
+                    PathProcessor.applySmoothing(
+                        t.copy(
+                            mode = TrackingMode.AUTO_FRAME,
+                            patternRadiusNorm = suggestion.radiusNorm,
+                            searchRadiusNorm = max(suggestion.radiusNorm * 2.5f, suggestion.radiusNorm + 0.05f),
+                            keyframes = updatedKfs
+                        )
+                    )
+                }
+            }
+        }
+        val selId = activeId ?: updatedTrackers.firstOrNull()?.id
+        _uiState.update {
+            it.copy(
+                trackers = updatedTrackers,
+                selectedTrackerId = selId,
+                framing = it.framing.copy(
+                    aspect = suggestion.suggestedAspect,
+                    zoom = suggestion.suggestedZoom,
+                    autoFrameFollow = true,
+                    autoFrameHeadroomY = suggestion.suggestedHeadroomY
+                ),
+                settings = it.settings.copy(previewStabilized = true),
+                zoomScale = 1f,
+                panOffset = Offset.Zero,
+                statusBannerMessage = "${suggestion.title} applied — tap Start Tracking"
+            )
+        }
+        _haptics.tryEmit(HapticCue.MARKER_SET)
+        saveCheckpoint()
+    }
+
+    fun toggleStabilizeQuick() {
+        val state = _uiState.value
+        val active = state.trackers.firstOrNull { it.id == state.selectedTrackerId } ?: state.trackers.firstOrNull() ?: return
+        pushUndoSnapshot()
+        val nextMode = if (active.mode == TrackingMode.STABILIZE) TrackingMode.POSITION else TrackingMode.STABILIZE
+        changeTrackerMode(active.id, nextMode)
+        _haptics.tryEmit(HapticCue.MARKER_SET)
+        saveCheckpoint()
+    }
+
     fun autoDetectSubject() {
         val state = _uiState.value
         val bmp = state.currentFrameBitmap ?: return
@@ -449,6 +655,10 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             val detected = withContext(Dispatchers.Default) {
                 SubjectDetector.detectPrimarySubject(bmp)
             }
+            val suggestions = withContext(Dispatchers.Default) {
+                SubjectDetector.generateAutoFrameSuggestions(bmp)
+            }
+            pushUndoSnapshot()
             val activeId = state.selectedTrackerId ?: state.trackers.firstOrNull()?.id
             if (activeId == null) {
                 val t = createDefaultTracker(0, frame, detected.xNorm, detected.yNorm).copy(
@@ -459,6 +669,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                     it.copy(
                         trackers = listOf(t),
                         selectedTrackerId = t.id,
+                        autoFrameSuggestions = suggestions,
                         statusBannerMessage = "${detected.label} — ready to track"
                     )
                 }
@@ -479,7 +690,12 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                 }
-                _uiState.update { it.copy(statusBannerMessage = "${detected.label} — ready to track") }
+                _uiState.update {
+                    it.copy(
+                        autoFrameSuggestions = suggestions,
+                        statusBannerMessage = "${detected.label} — ready to track"
+                    )
+                }
             }
             _haptics.tryEmit(HapticCue.MARKER_SET)
             saveCheckpoint()
@@ -489,6 +705,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     // --- Multi-Tracker Management ---
 
     fun addTracker() {
+        pushUndoSnapshot()
         val state = _uiState.value
         val count = state.trackers.size
         val offsetShift = ((count % 4) - 1.5f) * 0.08f
@@ -519,6 +736,8 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteTracker(id: String) {
+        if (_uiState.value.trackers.size <= 1) return
+        pushUndoSnapshot()
         _uiState.update { state ->
             if (state.trackers.size <= 1) return@update state
             val remaining = state.trackers.filterNot { it.id == id }
@@ -530,6 +749,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 layers = remainingLayers
             )
         }
+        saveCheckpoint()
     }
 
     fun toggleTrackerEnabled(id: String) {
@@ -631,6 +851,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearTrackerPath(id: String) {
+        pushUndoSnapshot()
         val frame = _uiState.value.currentFrame
         updateTracker(id) { t ->
             val cur = t.keyframes[frame] ?: KeyframeData(frame, 0.5f, 0.5f, isManualKeyframe = true)
@@ -643,6 +864,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             PathProcessor.applySmoothing(t.copy(anchorFrame = frame, keyframes = mapOf(frame to single)))
         }
         _uiState.update { it.copy(trackingStatus = TrackingStatus.Idle) }
+        saveCheckpoint()
     }
 
     fun jumpToNextRedFrame(id: String) {
@@ -668,10 +890,12 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
         val startFrame = (overrideStartFrame ?: state.currentFrame).coerceIn(state.inFrame, state.outFrame)
         val settings = state.settings
+        pushUndoSnapshot()
 
         trackingJob = viewModelScope.launch(Dispatchers.Default) {
+            var workingTracker = activeTracker
+            var lastUiEmitNs = 0L
             try {
-                var workingTracker = activeTracker
                 if (!workingTracker.keyframes.containsKey(startFrame)) {
                     val nearest = workingTracker.keyframes.values.minByOrNull { abs(it.frameIndex - startFrame) }
                     val anchorKf = KeyframeData(
@@ -800,7 +1024,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                             framesSinceTemplateUpdate++
                             if (settings.autoUpdateIntervalFrames > 0 &&
                                 framesSinceTemplateUpdate >= settings.autoUpdateIntervalFrames &&
-                                rawNewKf.confidence >= max(0.74f, settings.confidenceThreshold + 0.1f)
+                                rawNewKf.confidence >= max(0.78f, settings.confidenceThreshold + 0.12f)
                             ) {
                                 if (workingTracker.mode == TrackingMode.PLANAR && rawNewKf.planarCorners != null) {
                                     cornerTemplates = extractPlanarTemplates(currBmp, rawNewKf.planarCorners, workingTracker.patternRadiusNorm * 0.7f)
@@ -810,25 +1034,30 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                                 framesSinceTemplateUpdate = 0
                             }
 
-                            _uiState.update { s ->
-                                s.copy(
-                                    currentFrame = nextFrame,
-                                    currentFrameBitmap = currBmp,
-                                    trackers = s.trackers.map { if (it.id == workingTracker.id) workingTracker else it },
-                                    trackingStatus = TrackingStatus.Running(
-                                        TrackingProgress(
-                                            currentFrame = nextFrame,
-                                            processedCount = processed,
-                                            totalToProcess = totalSteps,
-                                            fps = trackFps,
-                                            direction = direction,
-                                            activeTrackerName = workingTracker.name
+                            // Throttle live UI frame updates to ~30fps max so CV engine isn't bottlenecked by Compose redraws
+                            val nowNs = System.nanoTime()
+                            if (nowNs - lastUiEmitNs >= 32_000_000L || processed == totalSteps) {
+                                lastUiEmitNs = nowNs
+                                _uiState.update { s ->
+                                    s.copy(
+                                        currentFrame = nextFrame,
+                                        currentFrameBitmap = currBmp,
+                                        trackers = s.trackers.map { if (it.id == workingTracker.id) workingTracker else it },
+                                        trackingStatus = TrackingStatus.Running(
+                                            TrackingProgress(
+                                                currentFrame = nextFrame,
+                                                processedCount = processed,
+                                                totalToProcess = totalSteps,
+                                                fps = trackFps,
+                                                direction = direction,
+                                                activeTrackerName = workingTracker.name
+                                            )
                                         )
                                     )
-                                )
+                                }
                             }
 
-                            if (processed % 15 == 0) {
+                            if (processed % 20 == 0) {
                                 saveCheckpoint()
                             }
 
@@ -859,8 +1088,14 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 }
                 saveCheckpoint()
             } catch (_: kotlinx.coroutines.CancellationException) {
+                workingTracker = PathProcessor.applySmoothing(workingTracker)
+                _uiState.update { s ->
+                    s.copy(
+                        trackers = s.trackers.map { if (it.id == workingTracker.id) workingTracker else it },
+                        trackingStatus = TrackingStatus.Idle
+                    )
+                }
                 saveCheckpoint()
-                _uiState.update { it.copy(trackingStatus = TrackingStatus.Idle) }
             } catch (err: Throwable) {
                 _uiState.update {
                     it.copy(trackingStatus = TrackingStatus.Error(err.message ?: "Tracking failed"))
@@ -941,6 +1176,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     fun addLayer(type: LayerType) {
         val state = _uiState.value
         val trackerId = state.selectedTrackerId ?: state.trackers.firstOrNull()?.id ?: return
+        pushUndoSnapshot()
         val count = state.layers.count { it.type == type } + 1
         val newLayer = AttachedLayer(
             name = "${type.label.uppercase()} $count",
@@ -971,6 +1207,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val bmp = withContext(Dispatchers.IO) { loadScaledBitmapFromUri(uri) }
             if (bmp != null) {
+                pushUndoSnapshot()
                 _uiState.update { state ->
                     state.copy(
                         layers = state.layers.map {
@@ -984,6 +1221,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteLayer(layerId: String) {
+        pushUndoSnapshot()
         _uiState.update { state ->
             val rem = state.layers.filterNot { it.id == layerId }
             val nextSel = if (state.selectedLayerId == layerId) rem.firstOrNull()?.id else state.selectedLayerId

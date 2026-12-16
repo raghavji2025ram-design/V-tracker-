@@ -62,7 +62,8 @@ class OpticalFlowTracker {
      * Converts a full-res Bitmap into a downscaled grayscale Gaussian pyramid.
      * Memory-safe for 4K video because only the downscaled pyramid is retained in float buffers.
      */
-    fun buildDownscaledPyramid(bitmap: Bitmap, targetWidth: Int, numLevels: Int = 3): GrayPyramid {
+    fun buildDownscaledPyramid(bitmap: Bitmap, targetWidth: Int, numLevels: Int = 4): GrayPyramid {
+        val effectiveLevels = if (targetWidth >= 480) numLevels else 3
         val srcW = bitmap.width.coerceAtLeast(1)
         val srcH = bitmap.height.coerceAtLeast(1)
         val scale = (targetWidth.toFloat() / srcW.toFloat()).coerceIn(0.1f, 1.0f)
@@ -94,7 +95,7 @@ class OpticalFlowTracker {
             luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
         }
 
-        return buildPyramidFromLuma(luma, dstW, dstH, numLevels)
+        return buildPyramidFromLuma(luma, dstW, dstH, effectiveLevels)
     }
 
     fun buildPyramidFromLuma(
@@ -562,7 +563,14 @@ class OpticalFlowTracker {
         val step = max(1, rawHalf / patchHalf)
 
         val searchHalfPx = (searchRadiusNorm * minDim).roundToInt().coerceAtLeast(rawHalf + 8)
-        val searchSteps = ((searchHalfPx - rawHalf) / step).coerceIn(4, 14)
+        // Cover the full user-drawn Search Box rather than truncating large search windows
+        val rawSearchSteps = ((searchHalfPx - rawHalf) / step).coerceIn(4, 36)
+        val coarseStride = when {
+            rawSearchSteps >= 24 -> 3
+            rawSearchSteps >= 6 -> 2
+            else -> 1
+        }
+        val searchSteps = rawSearchSteps
 
         val predCx = (predXNorm * w).roundToInt()
         val predCy = (predYNorm * h).roundToInt()
@@ -650,8 +658,7 @@ class OpticalFlowTracker {
             return ncc
         }
 
-        // Stage 1: Coarse scan (stride 2 when search window is large)
-        val coarseStride = if (searchSteps >= 5) 2 else 1
+        // Stage 1: Coarse scan across the entire Search Window
         var sy = 0
         while (sy < gridSize) {
             var sx = 0
@@ -667,12 +674,12 @@ class OpticalFlowTracker {
             sy += coarseStride
         }
 
-        // Stage 2: Fine 5x5 local neighborhood scan around coarse peak + 4-neighbor fill for sub-pixel peak
+        // Stage 2: Fine local neighborhood scan around coarse peak + 4-neighbor fill for sub-pixel peak
         if (coarseStride > 1) {
-            val yStart = (bestGy - 2).coerceAtLeast(0)
-            val yEnd = (bestGy + 2).coerceAtMost(gridSize - 1)
-            val xStart = (bestGx - 2).coerceAtLeast(0)
-            val xEnd = (bestGx + 2).coerceAtMost(gridSize - 1)
+            val yStart = (bestGy - coarseStride).coerceAtLeast(0)
+            val yEnd = (bestGy + coarseStride).coerceAtMost(gridSize - 1)
+            val xStart = (bestGx - coarseStride).coerceAtLeast(0)
+            val xEnd = (bestGx + coarseStride).coerceAtMost(gridSize - 1)
             for (fy in yStart..yEnd) {
                 for (fx in xStart..xEnd) {
                     val ncc = evalCell(fx, fy)
